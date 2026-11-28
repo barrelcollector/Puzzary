@@ -199,7 +199,13 @@ def template_context(request) -> dict:
             candidate = db.get(User, int(user_id))
             if candidate and candidate.is_active and int(request.session.get("session_version", 0)) == int(candidate.session_version or 1):
                 user = candidate
-        return {"appearance":resolve(db, user)}
+        name_setting = db.get(AppSetting, "instance_name")
+        language_setting = db.get(AppSetting, "instance_language")
+        return {
+            "appearance": resolve(db, user),
+            "instance_name": (name_setting.value if name_setting and name_setting.value else "Puzzary"),
+            "instance_language": (language_setting.value if language_setting and language_setting.value else "en"),
+        }
 
 
 def decode_package(raw: bytes) -> dict:

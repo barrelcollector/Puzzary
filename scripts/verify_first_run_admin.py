@@ -109,7 +109,7 @@ try:
             "/password/setup",
             form={"token": token, "password": password, "confirm_password": password},
         )
-        assert completed.ok and completed.url.endswith("/library")
+        assert completed.ok and completed.url.endswith("/setup")
         assert not DELIVERY_FILE.exists()
         assert "invalid or expired" in client.get(f"/password/setup?token={token}").text()
         replay = client.post(
@@ -122,7 +122,7 @@ try:
         login = fresh_client.post(
             "/login", form={"username": "admin", "password": password}, max_redirects=0
         )
-        assert login.status == 303 and login.headers["location"] == "/library"
+        assert login.status == 303 and login.headers["location"] == "/setup"
         fresh_client.dispose()
         client.dispose()
 finally:

@@ -66,7 +66,9 @@ administrator setup link. Retrieve it without exposing it in logs or chat:
 docker compose exec app cat /data/bootstrap-admin-setup.txt
 ```
 
-After signing in, open **Admin > Plugins** and choose **Update All Modules**, or
+After choosing the initial password, the first-run wizard checks the instance
+URL, timezone, sign-in policy, optional registration/email delivery, and module
+availability. Then open **Admin > Plugins** and choose **Update All Modules**, or
 install only the modules you want. Restart the application container when the
 page reports that a restart is required.
 

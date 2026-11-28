@@ -10,6 +10,7 @@ modules = (root / "docs/puzzle-modules.md").read_text(encoding="utf-8")
 pwa = (root / "docs/progressive-web-app.md").read_text(encoding="utf-8")
 registration = (root / "docs/public-registration.md").read_text(encoding="utf-8")
 lan_offline = (root / "docs/lan-only-offline.md").read_text(encoding="utf-8")
+setup_wizard = (root / "docs/setup-wizard.md").read_text(encoding="utf-8")
 env_example = (root / ".env.example").read_text(encoding="utf-8")
 license_text = (root / "LICENSE").read_text(encoding="utf-8")
 notice = (root / "NOTICE").read_text(encoding="utf-8")
@@ -75,6 +76,15 @@ for marker in (
     "single-sign-on-only mode",
 ):
     assert marker in registration, marker
+
+for marker in (
+    "/data/bootstrap-admin-setup.txt",
+    "only once even when submitted concurrently",
+    "Progress is stored in the server database",
+    "Configuration checklist",
+    "reopen the initial administrator claim",
+):
+    assert marker in setup_wizard, marker
 
 assert "replace every change-* value" in env_example
 assert "Apache License" in license_text and "Version 2.0" in license_text

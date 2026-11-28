@@ -3,6 +3,11 @@
 The web interface under **Admin** is the primary management surface. The API
 supports automation but does not replace a required web workflow.
 
+Fresh installations continue from the console-delivered administrator link into
+the [first-run setup wizard](setup-wizard.md). After completion, administrators
+can rerun its non-destructive readiness checks from **Admin > Settings >
+Configuration checklist**.
+
 ## Accounts, roles, and sign-in
 
 Puzzary does not enable public self-registration by default. Administrators
