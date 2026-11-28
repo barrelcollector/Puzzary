@@ -179,6 +179,13 @@ try:
         assert 'action="/admin/plugins/install-upload"' in html
         assert 'action="/admin/plugins/example_clock/uninstall"' in html
 
+        generate_page = request.get(BASE + "/admin/generate")
+        assert generate_page.ok
+        assert "Advanced manual creation" in generate_page.text()
+        assert 'href="/admin/puzzles/manual"' in generate_page.text()
+        puzzles_page = request.get(BASE + "/admin/puzzles")
+        assert puzzles_page.ok and "Manual Puzzle" not in puzzles_page.text()
+
         settings = request.get(BASE + "/admin/settings")
         assert settings.ok and 'href="/admin/plugins"' in settings.text()
         assert 'name="disabled_puzzle_types"' not in settings.text()

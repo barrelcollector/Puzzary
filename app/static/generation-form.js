@@ -201,7 +201,7 @@
     addSummary(summary, "Seed", selectedText(form.querySelector('input[name="seed"]')) || "Fresh random layout");
     addSummary(summary, "Completion message", selectedText(form.querySelector('[name="completion_message"]')) || "Default message");
     const summarizedCheckboxes = new Set();
-    form.querySelectorAll('[name^="gen_"]:not(:disabled)').forEach((control) => {
+    form.querySelectorAll('[name^="gen_"]:not(:disabled):not([data-summary-skip])').forEach((control) => {
       if (control.type === "checkbox") {
         if (summarizedCheckboxes.has(control.name)) return;
         summarizedCheckboxes.add(control.name);
