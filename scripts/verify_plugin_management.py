@@ -171,7 +171,7 @@ try:
             "Puzzary QA", "Apache-2.0", "puzzles.generate", "Configure",
         ):
             assert phrase in html, phrase
-        assert html.count('action="/admin/plugins/install-official"') == 12
+        assert html.count('action="/admin/plugins/install-official"') == 13
         assert len(re.findall(r'action="/admin/plugins/[^\"]+/status"', html)) == 1
         assert "Enabled Modules" not in html
         assert html.index("Additional Installed Modules") < html.index("Add From GitHub")
@@ -184,7 +184,7 @@ try:
         assert 'name="disabled_puzzle_types"' not in settings.text()
 
         catalog = request.get(BASE + "/api/plugin-packages/catalog")
-        assert catalog.ok and len(catalog.json()["plugins"]) == 11
+        assert catalog.ok and len(catalog.json()["plugins"]) == 12
         status = request.get(BASE + "/api/plugin-packages")
         assert status.ok and status.json()["external_count"] == 1
         assert status.json()["custom_installed"][0]["slug"] == "example_clock"
@@ -311,9 +311,9 @@ try:
             assert login.status == 303
             page = context.new_page()
             page.goto(BASE + "/admin/plugins")
-            assert page.locator(".plugin-card").count() == 13
+            assert page.locator(".plugin-card").count() == 14
             assert page.locator('.plugin-card form[action$="/status"]').count() == 2
-            assert page.get_by_role("button", name="Update Module").count() == 11
+            assert page.get_by_role("button", name="Update Module").count() == 12
             assert page.locator('form[action="/admin/plugins/install"]').is_visible()
             assert page.locator('form[action="/admin/plugins/install-upload"]').is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")

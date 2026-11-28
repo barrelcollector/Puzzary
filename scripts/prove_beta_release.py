@@ -19,14 +19,18 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_GAME_SLUGS = (
-    "cross_equations", "crossword", "maze", "minesweeper", "nonogram",
-    "spell_it", "sudoku", "takuzu", "word_pyramid", "word_search",
-)
 PASSWORD = "Beta-release-proof-2026!"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
+
+
+def official_game_slugs(source: Path) -> tuple[str, ...]:
+    catalog = json.loads((source / "app" / "official_plugins.json").read_text(encoding="utf-8"))
+    return tuple(
+        plugin["slug"] for plugin in catalog["plugins"]
+        if plugin.get("package_type", "puzzle") == "puzzle"
+    )
 
 
 def run(*arguments: str, cwd: Path, capture: bool = False) -> str:
@@ -158,7 +162,8 @@ def multipart_upload(opener: urllib.request.OpenerDirector, url: str) -> None:
 def exercise_install(source: Path, base_url: str, project: str, version: str | None) -> str:
     administrator = setup_admin(source, base_url, project)
     administrator = login(base_url)
-    for slug in EXPECTED_GAME_SLUGS:
+    game_slugs = official_game_slugs(source)
+    for slug in game_slugs:
         with post_form(administrator, base_url + "/admin/plugins/install-official", {"slug": slug}) as response:
             assert "installed" in urllib.parse.unquote(response.geturl()).lower(), (slug, response.geturl())
     compose(source, project, "restart", "app")
@@ -166,7 +171,7 @@ def exercise_install(source: Path, base_url: str, project: str, version: str | N
     administrator = login(base_url)
     with administrator.open(base_url + "/generate", timeout=30) as response:
         generate_html = response.read().decode()
-    for slug in EXPECTED_GAME_SLUGS:
+    for slug in game_slugs:
         assert f'value="{slug}"' in generate_html, slug
 
     with post_form(administrator, base_url + "/web/puzzles/generate", {
@@ -194,7 +199,8 @@ def exercise_install(source: Path, base_url: str, project: str, version: str | N
 def assert_upgrade(source: Path, base_url: str, project: str, puzzle_id: str, version: str) -> None:
     wait_for_health(base_url, version)
     administrator = login(base_url)
-    for slug in EXPECTED_GAME_SLUGS:
+    game_slugs = official_game_slugs(source)
+    for slug in game_slugs:
         with post_form(administrator, base_url + "/admin/plugins/install-official", {"slug": slug}) as response:
             assert "installed" in urllib.parse.unquote(response.geturl()).lower(), (slug, response.geturl())
     compose(source, project, "restart", "app")
@@ -202,7 +208,7 @@ def assert_upgrade(source: Path, base_url: str, project: str, puzzle_id: str, ve
     administrator = login(base_url)
     with administrator.open(base_url + "/generate", timeout=30) as response:
         generate_html = response.read().decode()
-    for slug in EXPECTED_GAME_SLUGS:
+    for slug in game_slugs:
         assert f'value="{slug}"' in generate_html, slug
     with administrator.open(base_url + f"/puzzles/{puzzle_id}", timeout=30) as response:
         assert response.status == 200
@@ -294,7 +300,7 @@ def prove(reference: str) -> None:
             compose(clean, clean_project, "down", "--volumes")
             release_data_ownership(clean)
 
-    print(f"PASS: clean install and upgrade from {reference} preserved login, data, all ten games, modules, uploads, printing, and {version} metadata")
+    print(f"PASS: clean install and upgrade from {reference} preserved login, data, all games, modules, uploads, printing, and {version} metadata")
 
 
 def main() -> None:
