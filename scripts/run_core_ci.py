@@ -28,6 +28,7 @@ CHECK_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
     ),
     "security": (
         ("scripts/verify_first_run_admin.py",),
+        ("scripts/verify_setup_wizard.py",),
         ("scripts/verify_solution_privacy.py",),
         ("scripts/verify_oidc.py",),
         ("scripts/verify_public_registration.py",),

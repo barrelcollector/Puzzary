@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}{{ "Configuration Check" if revisit else "Set Up Puzzary" }} - {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="setup-shell">
+  <header class="section-heading setup-heading">
+    <div>
+      <p class="eyebrow">{{ "Administrator checklist" if revisit else "First-run setup" }}</p>
+      <h1>{{ "Review instance configuration" if revisit else "Set up your Puzzary instance" }}</h1>
+      <p class="muted">Step {{ step_number }} of {{ steps|length }}. Required settings are separated from optional integrations.</p>
+    </div>
+    {% if revisit %}<a class="ghost-button button-link" href="/admin">Back to Admin</a>{% endif %}
+  </header>
+
+  <nav class="setup-progress" aria-label="Setup progress">
+    {% for item in steps %}
+      <a href="{{ '/admin/setup' if revisit else '/setup' }}?step={{ item }}" class="{{ 'active' if item == step else '' }}" {% if item == step %}aria-current="step"{% endif %}>
+        <span>{{ loop.index }}</span>{{ item|replace('_', ' ')|title }}
+      </a>
+    {% endfor %}
+  </nav>
+
+  {% if error %}<p class="notice danger" role="alert">{{ error }}</p>{% endif %}
+  {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+
+  <div class="panel setup-panel">
+    {% if step == 'welcome' %}
+      <h2>Welcome and ownership check</h2>
+      <p>Your one-time administrator link is the ownership proof for this server. The wizard never creates a second administrator and cannot reopen that claim flow.</p>
+      <div class="setup-checks">
+        {% for item in readiness %}
+        <div class="setup-check {{ 'ready' if item.ok else 'attention' }}">
+          <span aria-hidden="true">{{ '✓' if item.ok else '!' }}</span>
+          <div><strong>{{ item.label }}</strong><small>{{ item.detail }}</small></div>
+        </div>
+        {% endfor %}
+      </div>
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/welcome">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Continue</button>
+      </form>
+
+    {% elif step == 'instance' %}
+      <h2>Instance identity and location</h2>
+      <p class="muted">These values control the name shown in the web interface, generated links, and scheduling times.</p>
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/instance" class="stacked-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Instance name<input name="instance_name" value="{{ instance.name }}" maxlength="80" required></label>
+        <label>Public base URL<input name="public_base_url" type="url" value="{{ instance.public_base_url }}" required><small class="muted">Use the exact trusted HTTPS origin seen by players. Localhost HTTP is acceptable only for same-device testing.</small></label>
+        <label>Timezone<input name="instance_timezone" value="{{ instance.timezone }}" list="common-timezones" required><small class="muted">Use an IANA name such as America/New_York, America/Chicago, or UTC.</small></label>
+        <datalist id="common-timezones"><option value="America/New_York"><option value="America/Chicago"><option value="America/Denver"><option value="America/Los_Angeles"><option value="UTC"></datalist>
+        <label>Interface language<select name="instance_language"><option value="en" selected>English</option></select><small class="muted">Additional interface languages are not yet packaged.</small></label>
+        <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=welcome">Back</a><button type="submit">Save and continue</button></div>
+      </form>
+
+    {% elif step == 'authentication' %}
+      <h2>Account sign-in</h2>
+      <p class="muted">Local accounts provide the recovery path. OpenID Connect is optional and must be tested before it can become an active sign-in method.</p>
+      {% if oidc_providers %}
+      <div class="list compact">
+        {% for provider in oidc_providers %}<div class="row"><span><strong>{{ provider.display_name }}</strong><small>{{ provider.issuer_url }}</small></span><small>{{ 'Enabled' if provider.enabled else provider.last_test_status|title or 'Draft' }}</small></div>{% endfor %}
+      </div>
+      {% endif %}
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/authentication" class="stacked-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Login mode<select name="login_mode">
+          <option value="local" {% if login_mode == 'local' %}selected{% endif %}>Puzzary accounts only</option>
+          <option value="mixed" {% if login_mode == 'mixed' %}selected{% endif %}>Puzzary accounts and single sign-on</option>
+          <option value="oidc" {% if login_mode == 'oidc' %}selected{% endif %}>Single sign-on for users; local admin recovery</option>
+        </select></label>
+        <details class="setup-optional">
+          <summary>Add an OpenID Connect provider draft</summary>
+          <p class="muted">Callback URL: <code>{{ oidc_callback_url }}</code>. Save the draft here, then test and enable it from Server Settings before selecting an SSO login mode.</p>
+          <label>Provider name<input name="provider_display_name" maxlength="120" placeholder="Authentik"></label>
+          <label>Issuer URL<input name="provider_issuer_url" type="url" maxlength="500" placeholder="https://auth.example.com/application/o/puzzary/"></label>
+          <label>Client ID<input name="provider_client_id" maxlength="255" autocomplete="off"></label>
+          <label>Client secret<input name="provider_client_secret" type="password" maxlength="2000" autocomplete="new-password"></label>
+          <label>Scopes<input name="provider_scopes" value="openid profile email" maxlength="500"></label>
+          <label>Provisioning<select name="provider_provisioning_mode"><option value="link_only">Explicit account linking only</option><option value="jit">Create Player accounts on authorized first login</option></select></label>
+          <button class="ghost-button" type="submit" name="action" value="save_provider">Save provider draft</button>
+        </details>
+        {% if oidc_providers %}<p><a href="/admin/settings">Test or manage saved providers in Server Settings</a>.</p>{% endif %}
+        <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=instance">Back</a><button type="submit">Save and continue</button></div>
+      </form>
+
+    {% elif step == 'registration' %}
+      <h2>Registration and email</h2>
+      <p class="muted">Public registration is optional and off by default. Email delivery is needed only when verification is required.</p>
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/registration" class="stacked-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Public self-registration<select name="public_registration_enabled"><option value="off" {% if not registration.enabled %}selected{% endif %}>Disabled (default)</option><option value="on" {% if registration.enabled %}selected{% endif %}>Enabled</option></select></label>
+        <label>Email verification<select name="public_registration_verification_required"><option value="off" {% if not registration.verification_required %}selected{% endif %}>Not required (default)</option><option value="on" {% if registration.verification_required %}selected{% endif %}>Required before sign-in</option></select></label>
+        <label>Default role<select name="public_registration_role_id">{% for role in registration.safe_roles %}<option value="{{ role.id }}" {% if role.id == registration.default_role_id %}selected{% endif %}>{{ role.name }}</option>{% endfor %}</select><small class="muted">Only Player-equivalent roles are eligible.</small></label>
+        <label>Verification-link expiry (hours)<input name="public_registration_verification_hours" type="number" min="1" max="168" value="{{ registration.verification_hours }}"></label>
+        <details class="setup-optional" {% if registration.mail.host %}open{% endif %}>
+          <summary>SMTP email delivery</summary>
+          <label>SMTP host<input name="registration_smtp_host" value="{{ registration.mail.host }}" maxlength="255"></label>
+          <label>SMTP port<input name="registration_smtp_port" type="number" min="1" max="65535" value="{{ registration.mail.port }}"></label>
+          <label>Security<select name="registration_smtp_security"><option value="starttls" {% if registration.mail.security == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="tls" {% if registration.mail.security == 'tls' %}selected{% endif %}>TLS from connection</option><option value="none" {% if registration.mail.security == 'none' %}selected{% endif %}>No encryption (local relay only)</option></select></label>
+          <label>Username<input name="registration_smtp_username" value="{{ registration.mail.username }}" maxlength="255" autocomplete="off"></label>
+          <label>New password<input name="registration_smtp_password" type="password" maxlength="2000" autocomplete="new-password" placeholder="Leave blank to keep saved password"><small class="muted">Saved password: {{ 'Yes' if registration.mail.password_configured else 'No' }}</small></label>
+          {% if registration.mail.password_configured %}<label class="check-row"><input type="checkbox" name="remove_registration_smtp_password"> Remove saved password</label>{% endif %}
+          <label>From address<input name="registration_smtp_from" type="email" value="{{ registration.mail.from_address }}" maxlength="255"></label>
+          <label>Test recipient<input name="test_email" type="email" value="{{ current_user.email or '' }}" maxlength="255"></label>
+          <button class="ghost-button" type="submit" name="action" value="test_email">Save and send test email</button>
+        </details>
+        <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=authentication">Back</a><button type="submit">Save and continue</button></div>
+      </form>
+
+    {% elif step == 'modules' %}
+      <h2>Puzzle modules and content</h2>
+      <p class="muted">Core keeps puzzle implementations in separately installed packages. Setup reports availability without copying puzzle code or content into core.</p>
+      <div class="metric-grid">
+        <div class="metric-card"><strong>{{ plugins.registered_count }}</strong><span>Loaded modules</span></div>
+        <div class="metric-card"><strong>{{ plugins.installed|length }}</strong><span>Installed packages</span></div>
+        <div class="metric-card"><strong>{{ module_errors|length }}</strong><span>Load errors</span></div>
+      </div>
+      {% if module_errors %}<p class="notice danger" role="alert">One or more packages could not be loaded. Review Plugins before relying on those puzzle types.</p>{% endif %}
+      <p><a class="button-link ghost-button" href="/admin/plugins">Open module management</a></p>
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/modules">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=registration">Back</a><button type="submit">Continue to review</button></div>
+      </form>
+
+    {% elif step == 'review' %}
+      <h2>Review and finish</h2>
+      <p class="muted">Required checks must pass. Puzzle modules may be installed later without reopening initial ownership setup.</p>
+      <div class="setup-checks">
+        {% for item in readiness %}
+        <div class="setup-check {{ 'ready' if item.ok else 'attention' }}"><span aria-hidden="true">{{ '✓' if item.ok else '!' }}</span><div><strong>{{ item.label }}</strong><small>{{ item.detail }}</small></div></div>
+        {% endfor %}
+      </div>
+      <dl class="setup-summary"><dt>Instance</dt><dd>{{ instance.name }}</dd><dt>Public URL</dt><dd>{{ instance.public_base_url }}</dd><dt>Timezone</dt><dd>{{ instance.timezone }}</dd><dt>Sign-in</dt><dd>{{ login_mode }}</dd><dt>Public registration</dt><dd>{{ 'Enabled' if registration.enabled else 'Disabled' }}</dd></dl>
+      <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/review">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=modules">Back</a><button type="submit">{{ 'Finish checks' if revisit else 'Finish setup' }}</button></div>
+      </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

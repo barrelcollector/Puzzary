@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="{{ appearance.slug }}" style="color-scheme:{{ appearance.scheme }};{{ appearance.style }}">
+<html lang="{{ instance_language }}" data-theme="{{ appearance.slug }}" style="color-scheme:{{ appearance.scheme }};{{ appearance.style }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,7 +9,7 @@
   {% else %}
   <meta name="theme-color" content="{{ appearance.tokens.bg if appearance.tokens else '#0d3b36' }}">
   {% endif %}
-  <title>{% block title %}Puzzary{% endblock %}</title>
+  <title>{% block title %}{{ instance_name }}{% endblock %}</title>
   <link rel="icon" href="/static/brand/favicon.ico?v=1" sizes="any">
   <link rel="icon" href="/static/brand/puzzary-mark.svg?v=1" type="image/svg+xml">
   <link rel="icon" href="/static/brand/puzzary-32.png?v=1" type="image/png" sizes="32x32">
@@ -18,7 +18,7 @@
   {% if print_pdf_css %}
     <style>{{ print_pdf_css | safe }}</style>
   {% else %}
-  <link rel="stylesheet" href="/static/styles.css?v=55">
+  <link rel="stylesheet" href="/static/styles.css?v=56">
   {% endif %}
 </head>
 <body data-signed-in="{{ 'true' if current_user and not current_user.is_guest else 'false' }}" data-user-scope="{{ current_user.id if current_user and not current_user.is_guest else 'anonymous' }}">
@@ -31,7 +31,7 @@
   {% endif %}
   {% if not hide_app_chrome %}
     <header class="topbar">
-      <a class="brand" href="/library"><img src="/static/brand/puzzary-mark.svg?v=1" alt="" width="30" height="30">Puzzary</a>
+      <a class="brand" href="/library"><img src="/static/brand/puzzary-mark.svg?v=1" alt="" width="30" height="30">{{ instance_name }}</a>
       <span class="tagline">An extensible puzzle and game library</span>
       <span class="topbar-spacer"></span>
       <button type="button" class="topbar-menu-toggle ghost-button" aria-expanded="false" aria-controls="primary-navigation" data-navigation-toggle hidden><span aria-hidden="true">☰</span><span>Menu</span></button>

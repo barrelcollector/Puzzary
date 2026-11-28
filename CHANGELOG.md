@@ -8,6 +8,9 @@ are versioned independently in their own repositories.
 
 ### Added
 
+- A secure, resumable first-run setup wizard with instance, authentication,
+  registration/email, module-health, and readiness steps plus an administrator
+  configuration-check mode for established servers.
 - Optional, administrator-controlled public account registration with optional
   email verification, safe default roles, web and API signup, abuse controls,
   audit history, and explicit separation from OpenID Connect identity linking.

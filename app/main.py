@@ -39,7 +39,7 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature
 from playwright.sync_api import Error as PlaywrightError
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -289,7 +289,7 @@ templates.env.globals["definition_clue_lines"] = lambda definition: "\n".join(st
 
 def app_timezone() -> ZoneInfo:
     try:
-        return ZoneInfo(PUZZARY_TIMEZONE)
+        return ZoneInfo(getattr(app.state, "timezone", PUZZARY_TIMEZONE))
     except ZoneInfoNotFoundError:
         return ZoneInfo("UTC")
 
@@ -343,6 +343,8 @@ async def startup() -> None:
     with SessionLocal() as db:
         ensure_admin_user(db)
         initialize_permissions(db)
+        initialize_setup_state(db)
+        apply_runtime_instance_settings(db)
         seed_word_banks(db)
         seed_word_definitions(db)
         apply_due_auto_archives(db)
@@ -418,6 +420,105 @@ def set_app_setting(db: Session, key: str, value: str) -> None:
         db.add(setting)
     else:
         setting.value = value
+
+
+SETUP_STATUS_KEY = "setup_status"
+SETUP_STEP_KEY = "setup_step"
+SETUP_STEPS = ("welcome", "instance", "authentication", "registration", "modules", "review")
+
+
+def initialize_setup_state(db: Session) -> None:
+    """Classify an installation once; never infer fresh setup from a lost flag later."""
+    if db.get(AppSetting, SETUP_STATUS_KEY) is not None:
+        return
+    users = list(db.scalars(select(User).order_by(User.id)))
+    bootstrap = users[0] if len(users) == 1 else None
+    fresh = bool(
+        bootstrap
+        and bootstrap.is_admin
+        and bootstrap.registration_source == "bootstrap"
+        and not bootstrap.password_hash
+        and (db.scalar(select(func.count(Puzzle.id))) or 0) == 0
+        and (db.scalar(select(func.count(OIDCProvider.id))) or 0) == 0
+    )
+    set_app_setting(db, SETUP_STATUS_KEY, "pending" if fresh else "complete")
+    set_app_setting(db, SETUP_STEP_KEY, "welcome" if fresh else "complete")
+    set_app_setting(db, "setup_classification", "fresh_install" if fresh else "existing_installation")
+    if not fresh:
+        set_app_setting(db, "setup_completed_at", datetime.now(timezone.utc).isoformat())
+    db.commit()
+
+
+def setup_pending(db: Session) -> bool:
+    return app_setting(db, SETUP_STATUS_KEY) == "pending"
+
+
+def setup_saved_step(db: Session) -> str:
+    step = app_setting(db, SETUP_STEP_KEY, "welcome")
+    return step if step in SETUP_STEPS else "welcome"
+
+
+def advance_setup(db: Session, step: str) -> None:
+    if setup_pending(db):
+        set_app_setting(db, SETUP_STEP_KEY, step)
+
+
+def apply_runtime_instance_settings(db: Session) -> None:
+    timezone_name = app_setting(db, "instance_timezone", PUZZARY_TIMEZONE)
+    try:
+        ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        timezone_name = PUZZARY_TIMEZONE
+    app.state.timezone = timezone_name
+    templates.env.globals["puzzary_timezone"] = timezone_name
+
+
+def setup_csrf_token(request: Request) -> str:
+    token = str(request.session.get("setup_csrf", ""))
+    if not token:
+        token = secrets.token_urlsafe(32)
+        request.session["setup_csrf"] = token
+    return token
+
+
+def require_setup_csrf(request: Request, token: str) -> None:
+    expected = str(request.session.get("setup_csrf", ""))
+    if not expected or not token or not hmac.compare_digest(expected, token):
+        raise HTTPException(403, "Setup form expired. Reload the page and try again.")
+    request.session["setup_csrf"] = secrets.token_urlsafe(32)
+
+
+def setup_admin(request: Request, db: Session) -> User | RedirectResponse:
+    user = current_user(request, db)
+    if user is None:
+        return RedirectResponse("/login?return_to=/setup", status_code=303)
+    if not user.is_admin or not user.can("settings.manage"):
+        raise HTTPException(403, "Server settings permission required")
+    return user
+
+
+def setup_return_url(revisit: bool, step: str, message: str = "") -> str:
+    base = "/admin/setup" if revisit else "/setup"
+    values = {"step": step}
+    if message:
+        values["message"] = message
+    return f"{base}?{urlencode(values)}"
+
+
+def setup_readiness(db: Session) -> list[dict]:
+    public_url = app_base_url(db)
+    parsed = urlparse(public_url)
+    local_host = (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+    modules = list_puzzle_types()
+    upload_ready = UPLOAD_DIR.exists() and os.access(UPLOAD_DIR, os.W_OK)
+    return [
+        {"label": "Database", "ok": bool(db.scalar(select(func.count(User.id)))), "detail": "Connected and initial administrator present."},
+        {"label": "Application storage", "ok": upload_ready, "detail": str(UPLOAD_DIR)},
+        {"label": "Public URL", "ok": parsed.scheme == "https" or local_host, "detail": public_url},
+        {"label": "Administrator password", "ok": not bootstrap_admin_pending(db), "detail": "One-time ownership proof completed." if not bootstrap_admin_pending(db) else "Complete the console-delivered setup link first."},
+        {"label": "Puzzle modules", "ok": bool(modules), "detail": f"{len(modules)} module(s) currently loaded." if modules else "No puzzle module is loaded yet; install modules after setup."},
+        {"label": "Email verification", "ok": not registration_verification_required(db) or registration_mail_ready(db), "detail": "Ready or not required." if not registration_verification_required(db) or registration_mail_ready(db) else "Verification is required but SMTP is incomplete."},
+    ]
 
 
 def boolean_setting(db: Session, key: str, default: bool = False) -> bool:
@@ -653,6 +754,22 @@ def validate_mailbox(value: str, label: str = "Email address") -> str:
     return address
 
 
+def deliver_registration_message(settings: dict, message: EmailMessage) -> None:
+    context = ssl.create_default_context()
+    if settings["security"] == "tls":
+        client = smtplib.SMTP_SSL(settings["host"], settings["port"], timeout=10, context=context)
+    else:
+        client = smtplib.SMTP(settings["host"], settings["port"], timeout=10)
+    with client:
+        client.ehlo()
+        if settings["security"] == "starttls":
+            client.starttls(context=context)
+            client.ehlo()
+        if settings["username"]:
+            client.login(settings["username"], settings["password"])
+        client.send_message(message)
+
+
 def send_registration_verification(db: Session, user: User, token: str) -> None:
     settings = registration_mail_settings(db, include_password=True)
     if not settings["host"] or not settings["from_address"]:
@@ -669,19 +786,19 @@ def send_registration_verification(db: Session, user: User, token: str) -> None:
         f"This link expires in {registration_verification_hours(db)} hours. "
         "If you did not request this account, ignore this message.\n"
     )
-    context = ssl.create_default_context()
-    if settings["security"] == "tls":
-        client = smtplib.SMTP_SSL(settings["host"], settings["port"], timeout=10, context=context)
-    else:
-        client = smtplib.SMTP(settings["host"], settings["port"], timeout=10)
-    with client:
-        client.ehlo()
-        if settings["security"] == "starttls":
-            client.starttls(context=context)
-            client.ehlo()
-        if settings["username"]:
-            client.login(settings["username"], settings["password"])
-        client.send_message(message)
+    deliver_registration_message(settings, message)
+
+
+def send_registration_test_email(db: Session, recipient: str) -> None:
+    settings = registration_mail_settings(db, include_password=True)
+    if not settings["host"] or not settings["from_address"]:
+        raise ValueError("Configure an SMTP host and From address before sending a test.")
+    message = EmailMessage()
+    message["Subject"] = "Puzzary email test"
+    message["From"] = settings["from_address"]
+    message["To"] = validate_mailbox(recipient, "Test recipient")
+    message.set_content("Puzzary successfully connected to this email delivery configuration.\n")
+    deliver_registration_message(settings, message)
 
 
 def cleanup_stale_registrations(db: Session) -> int:
@@ -4575,6 +4692,8 @@ def login(
     clear_login_failures(request, username)
     if user.must_change_password:
         return RedirectResponse(url="/account/password?message=Please%20set%20a%20new%20password.", status_code=303)
+    if user.is_admin and setup_pending(db):
+        return RedirectResponse(url="/setup", status_code=303)
     return RedirectResponse(url=safe_target, status_code=303)
 
 
@@ -4646,19 +4765,217 @@ def password_setup(
             },
             status_code=400,
         )
-    user.password_hash = hash_password(password)
-    user.must_change_password = False
-    user.reset_token_hash = None
-    user.reset_token_expires_at = None
-    user.is_active = True
-    user.session_version = (user.session_version or 1) + 1
-    user.last_login_at = utcnow()
+    next_session_version = (user.session_version or 1) + 1
+    changed = db.execute(
+        update(User)
+        .where(User.id == user.id, User.reset_token_hash == token_hash)
+        .values(
+            password_hash=hash_password(password),
+            must_change_password=False,
+            reset_token_hash=None,
+            reset_token_expires_at=None,
+            is_active=True,
+            session_version=next_session_version,
+            last_login_at=utcnow(),
+        )
+    )
+    if changed.rowcount != 1:
+        db.rollback()
+        return RedirectResponse(url="/password/setup?error=That%20setup%20link%20is%20invalid%20or%20expired.", status_code=303)
     db.commit()
+    db.expire_all()
+    user = db.get(User, user.id)
     if user.is_admin:
         clear_bootstrap_setup_link()
     request.session["user_id"] = user.id
     request.session["session_version"] = user.session_version
-    return RedirectResponse(url="/library", status_code=303)
+    return RedirectResponse(url="/setup" if user.is_admin and setup_pending(db) else "/library", status_code=303)
+
+
+@app.get("/setup", response_class=HTMLResponse)
+@app.get("/admin/setup", response_class=HTMLResponse)
+def setup_page(request: Request, step: str = "", db: Session = Depends(get_db)):
+    revisit = request.url.path.startswith("/admin/")
+    user = setup_admin(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if not revisit and not setup_pending(db):
+        return RedirectResponse("/admin", status_code=303)
+    return render_setup_page(request, db, user, revisit=revisit, step=step or None)
+
+
+@app.post("/setup/{step_name}", response_class=HTMLResponse)
+@app.post("/admin/setup/{step_name}", response_class=HTMLResponse)
+def setup_step_submit(
+    step_name: str,
+    request: Request,
+    csrf_token: str = Form(""),
+    action: str = Form("next"),
+    instance_name: str = Form("Puzzary"),
+    public_base_url: str = Form(""),
+    instance_timezone: str = Form(PUZZARY_TIMEZONE),
+    instance_language: str = Form("en"),
+    login_mode: str = Form("local"),
+    provider_display_name: str = Form(""),
+    provider_issuer_url: str = Form(""),
+    provider_client_id: str = Form(""),
+    provider_client_secret: str = Form(""),
+    provider_scopes: str = Form("openid profile email"),
+    provider_provisioning_mode: str = Form("link_only"),
+    public_registration_enabled: str = Form("off"),
+    public_registration_verification_required: str = Form("off"),
+    public_registration_role_id: str = Form("0"),
+    public_registration_verification_hours: str = Form("24"),
+    registration_smtp_host: str = Form(""),
+    registration_smtp_port: str = Form("587"),
+    registration_smtp_security: str = Form("starttls"),
+    registration_smtp_username: str = Form(""),
+    registration_smtp_password: str = Form(""),
+    registration_smtp_from: str = Form(""),
+    remove_registration_smtp_password: str = Form(""),
+    test_email: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    revisit = request.url.path.startswith("/admin/")
+    user = setup_admin(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if step_name not in SETUP_STEPS:
+        raise HTTPException(404, "Unknown setup step")
+    if not revisit and not setup_pending(db):
+        raise HTTPException(409, "Initial setup is already complete.")
+    require_setup_csrf(request, csrf_token)
+
+    try:
+        if step_name == "welcome":
+            advance_setup(db, "instance")
+            db.commit()
+            return RedirectResponse(setup_return_url(revisit, "instance"), status_code=303)
+
+        if step_name == "instance":
+            clean_name = re.sub(r"\s+", " ", instance_name).strip()
+            if not clean_name or len(clean_name) > 80 or any(ord(character) < 32 for character in clean_name):
+                raise ValueError("Instance name must be 1-80 readable characters.")
+            clean_url = normalize_base_url(public_base_url) or DEFAULT_APP_BASE_URL
+            timezone_name = instance_timezone.strip()
+            try:
+                ZoneInfo(timezone_name)
+            except ZoneInfoNotFoundError as error:
+                raise ValueError("Choose a valid IANA timezone such as America/New_York or UTC.") from error
+            if instance_language != "en":
+                raise ValueError("English is the only interface language in this release.")
+            old_url = app_base_url(db)
+            if old_url != clean_url:
+                for provider in db.scalars(select(OIDCProvider)):
+                    provider.enabled = False
+                    provider.last_tested_at = None
+                    provider.last_test_status = "untested"
+                    provider.last_test_message = "Public URL changed; test this provider again with the new callback URL."
+                set_app_setting(db, "oidc_login_mode", "local")
+            set_app_setting(db, "instance_name", clean_name)
+            set_app_setting(db, "public_base_url", clean_url)
+            set_app_setting(db, "instance_timezone", timezone_name)
+            set_app_setting(db, "instance_language", "en")
+            advance_setup(db, "authentication")
+            audit(db, user, "settings", "instance", "setup.instance_saved", {}, {
+                "name": clean_name, "public_base_url": clean_url, "timezone": timezone_name, "language": "en"
+            })
+            db.commit()
+            apply_runtime_instance_settings(db)
+            return RedirectResponse(setup_return_url(revisit, "authentication"), status_code=303)
+
+        if step_name == "authentication":
+            requested_mode = login_mode.strip().lower()
+            if requested_mode not in OIDC_LOGIN_MODES:
+                raise ValueError("Choose a supported login mode.")
+            if provider_issuer_url.strip() or provider_client_id.strip() or provider_display_name.strip():
+                issuer = normalize_issuer(provider_issuer_url)
+                existing = db.scalar(select(OIDCProvider).where(OIDCProvider.issuer_url == issuer))
+                if existing is None:
+                    existing = OIDCProvider(created_by_id=user.id)
+                    db.add(existing)
+                update_oidc_provider(
+                    existing,
+                    display_name=provider_display_name,
+                    issuer_url=issuer,
+                    client_id=provider_client_id,
+                    client_secret=provider_client_secret or None,
+                    scopes=provider_scopes,
+                    provisioning_mode=provider_provisioning_mode,
+                    enabled=False,
+                )
+                db.flush()
+                audit(db, user, "oidc_provider", existing.id, "setup.oidc_draft_saved", {}, {
+                    "issuer": existing.issuer_url, "provisioning_mode": existing.provisioning_mode
+                })
+                if action == "save_provider":
+                    db.commit()
+                    return RedirectResponse(
+                        setup_return_url(revisit, "authentication", "Provider draft saved. Test and enable it before selecting SSO sign-in."),
+                        status_code=303,
+                    )
+            if requested_mode != "local" and not oidc_enabled_providers(db):
+                raise ValueError("Test and enable an OpenID Connect provider before selecting SSO sign-in.")
+            set_app_setting(db, "oidc_login_mode", requested_mode)
+            advance_setup(db, "registration")
+            audit(db, user, "settings", "oidc_login_mode", "setup.authentication_saved", {}, {"mode": requested_mode})
+            db.commit()
+            return RedirectResponse(setup_return_url(revisit, "registration"), status_code=303)
+
+        if step_name == "registration":
+            save_registration_settings(
+                db,
+                user,
+                enabled=public_registration_enabled.strip().lower() in {"1", "true", "yes", "on"},
+                verification_required=public_registration_verification_required.strip().lower() in {"1", "true", "yes", "on"},
+                role_id=int(public_registration_role_id or "0"),
+                verification_hours=int(public_registration_verification_hours or "24"),
+                smtp_host=registration_smtp_host,
+                smtp_port=int(registration_smtp_port or "587"),
+                smtp_security=registration_smtp_security,
+                smtp_username=registration_smtp_username,
+                smtp_password=registration_smtp_password,
+                smtp_from=registration_smtp_from,
+                remove_smtp_password=remove_registration_smtp_password == "on",
+                target_login_mode=oidc_login_mode(db),
+            )
+            if action == "test_email":
+                db.flush()
+                send_registration_test_email(db, test_email)
+                audit(db, user, "settings", "registration_email", "setup.email_test_sent", {}, {"recipient": validate_mailbox(test_email)})
+                db.commit()
+                return RedirectResponse(
+                    setup_return_url(revisit, "registration", "Test email sent successfully."), status_code=303
+                )
+            advance_setup(db, "modules")
+            db.commit()
+            return RedirectResponse(setup_return_url(revisit, "modules"), status_code=303)
+
+        if step_name == "modules":
+            advance_setup(db, "review")
+            db.commit()
+            return RedirectResponse(setup_return_url(revisit, "review"), status_code=303)
+
+        if step_name == "review":
+            required_checks = [item for item in setup_readiness(db) if item["label"] != "Puzzle modules"]
+            if not all(item["ok"] for item in required_checks):
+                raise ValueError("Resolve the failed readiness checks before finishing setup.")
+            set_app_setting(db, SETUP_STATUS_KEY, "complete")
+            set_app_setting(db, SETUP_STEP_KEY, "complete")
+            set_app_setting(db, "setup_completed_at", utcnow().isoformat())
+            set_app_setting(db, "setup_completed_by", str(user.id))
+            audit(db, user, "settings", "setup", "setup.completed" if not revisit else "setup.rechecked", {}, {
+                "readiness": {item["label"]: item["ok"] for item in setup_readiness(db)}
+            })
+            db.commit()
+            return RedirectResponse("/admin?message=Setup%20checks%20complete.", status_code=303)
+    except (OIDCError, TypeError, ValueError, smtplib.SMTPException, OSError) as error:
+        db.rollback()
+        return render_setup_page(
+            request, db, user, revisit=revisit, step=step_name, error=str(error), status_code=400
+        )
+
+    raise HTTPException(422, "Unsupported setup action")
 
 
 @app.get("/account/password", response_class=HTMLResponse)
@@ -4961,6 +5278,65 @@ def plugin_management_context(db: Session) -> dict:
         "external_count": len(LOADED_PACKAGES),
         "external_slugs": sorted(LOADED_PACKAGES),
     }
+
+
+def setup_context(
+    request: Request,
+    db: Session,
+    user: User,
+    *,
+    revisit: bool,
+    step: str | None = None,
+    error: str = "",
+    message: str = "",
+) -> dict:
+    selected_step = step if step in SETUP_STEPS else setup_saved_step(db)
+    providers = list(db.scalars(select(OIDCProvider).order_by(OIDCProvider.display_name, OIDCProvider.id)))
+    plugins = plugin_management_context(db)
+    return {
+        "request": request,
+        "current_user": user,
+        "revisit": revisit,
+        "step": selected_step,
+        "steps": SETUP_STEPS,
+        "step_number": SETUP_STEPS.index(selected_step) + 1,
+        "csrf_token": setup_csrf_token(request),
+        "error": error,
+        "message": message or request.query_params.get("message", ""),
+        "instance": {
+            "name": app_setting(db, "instance_name", "Puzzary"),
+            "public_base_url": app_base_url(db),
+            "timezone": app_setting(db, "instance_timezone", PUZZARY_TIMEZONE),
+            "language": app_setting(db, "instance_language", "en"),
+        },
+        "login_mode": oidc_login_mode(db),
+        "oidc_callback_url": oidc_callback_url(db),
+        "oidc_providers": [oidc_provider_payload(provider, db) for provider in providers],
+        "registration": registration_settings_view(db),
+        "readiness": setup_readiness(db),
+        "plugins": plugins,
+        "module_errors": plugins.get("errors", []),
+        "setup_status": app_setting(db, SETUP_STATUS_KEY, "pending"),
+    }
+
+
+def render_setup_page(
+    request: Request,
+    db: Session,
+    user: User,
+    *,
+    revisit: bool,
+    step: str | None = None,
+    error: str = "",
+    message: str = "",
+    status_code: int = 200,
+):
+    return templates.TemplateResponse(
+        request,
+        "setup.html",
+        setup_context(request, db, user, revisit=revisit, step=step, error=error, message=message),
+        status_code=status_code,
+    )
 
 
 def admin_context(
@@ -9266,7 +9642,7 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     if play_script and not play_script.startswith("/"):
         play_script = f"/static/{play_script}"
     assets = [
-        "/static/styles.css?v=55",
+        "/static/styles.css?v=56",
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=2",
         "/static/puzzle-actions.js?v=4",

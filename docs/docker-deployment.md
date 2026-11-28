@@ -25,7 +25,7 @@ docker compose exec app cat /data/bootstrap-admin-setup.txt
 ```
 
 Open the one-time setup link, choose the initial administrator password, and
-then sign in at `http://localhost:8790`. The setup token expires after 24 hours,
+continue through the [first-run setup wizard](setup-wizard.md). The setup token expires after 24 hours,
 is stored in PostgreSQL only as a hash, and cannot be reused. Its delivery file
 is mode `0600` where the host filesystem supports Unix permissions and is
 deleted after successful setup. Container logs contain only a pointer to the
@@ -42,6 +42,11 @@ Set `PUZZARY_BOOTSTRAP_ADMIN_NAME` in `.env` before the first start if the
 initial account should use a name other than `admin`. Existing databases keep
 their users and password hashes; the bootstrap file is only created when no
 usable administrator password exists.
+
+The wizard stores resumable progress in PostgreSQL and checks the public URL,
+timezone, sign-in policy, optional registration/email delivery, and puzzle
+module availability. It does not replace environment-owned TLS or proxy
+configuration.
 
 Set `APP_BASE_URL` to the externally reachable HTTPS origin before printing QR
 codes or using Puzzary behind a reverse proxy.

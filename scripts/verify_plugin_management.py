@@ -154,7 +154,7 @@ try:
             "password": ADMIN_PASSWORD,
             "confirm_password": ADMIN_PASSWORD,
         }, max_redirects=0)
-        assert setup.status == 303 and setup.headers["location"] == "/library", setup.text()
+        assert setup.status == 303 and setup.headers["location"] == "/setup", setup.text()
         assert not (QA_ROOT / "bootstrap-admin-setup.txt").exists()
 
         login = request.post(BASE + "/login", form={"username": "admin", "password": ADMIN_PASSWORD}, max_redirects=0)

@@ -1380,6 +1380,34 @@ button {
 .oidc-provider form { margin-top: 1rem; }
 .oidc-identity-row { margin-bottom: 0.75rem; }
 
+.setup-shell { max-width: 980px; margin: 0 auto; }
+.setup-heading { align-items: flex-start; margin-bottom: 1rem; }
+.setup-progress { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .35rem; margin: 1rem 0; }
+.setup-progress a { display: flex; align-items: center; gap: .35rem; min-width: 0; padding: .55rem; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); text-decoration: none; font-size: .82rem; }
+.setup-progress a span { display: grid; place-items: center; flex: 0 0 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--surface-muted); font-weight: 700; }
+.setup-progress a.active { border-color: var(--accent); color: var(--ink); background: var(--surface-muted); }
+.setup-progress a.active span { background: var(--accent); color: var(--accent-text); }
+.setup-panel { display: grid; gap: 1rem; }
+.setup-checks { display: grid; gap: .55rem; }
+.setup-check { display: flex; gap: .75rem; align-items: flex-start; border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; }
+.setup-check > span { display: grid; place-items: center; flex: 0 0 1.7rem; height: 1.7rem; border-radius: 50%; font-weight: 800; }
+.setup-check.ready > span { color: var(--success); background: var(--success-bg); }
+.setup-check.attention > span { color: var(--danger); background: var(--danger-bg); }
+.setup-check div { display: grid; gap: .15rem; }
+.setup-check small { color: var(--muted); overflow-wrap: anywhere; }
+.setup-optional { border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; }
+.setup-optional > summary { cursor: pointer; font-weight: 700; }
+.setup-optional[open] > summary { margin-bottom: .75rem; }
+.setup-summary { display: grid; grid-template-columns: minmax(8rem, .4fr) 1fr; gap: .45rem 1rem; margin: 0; }
+.setup-summary dt { font-weight: 700; }
+.setup-summary dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .setup-progress { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .setup-progress a { font-size: .75rem; }
+  .setup-summary { grid-template-columns: 1fr; gap: .15rem; }
+  .setup-summary dd { margin-bottom: .55rem; }
+}
+
 .admin-section {
   margin-bottom: 28px;
 }

@@ -1677,6 +1677,7 @@
           <h1>Settings</h1>
           <p class="muted">Configure public links used by QR codes, print previews, setup links, and API responses.</p>
         </div>
+        {% if current_user.can('settings.manage') %}<a class="button-link ghost-button" href="/admin/setup">Configuration checklist</a>{% endif %}
       </section>
 
       {% if request.query_params.get("error") %}<p class="notice danger">{{ request.query_params.get("error") }}</p>{% endif %}

@@ -125,7 +125,7 @@ def setup_admin(source: Path, base_url: str, project: str) -> urllib.request.Ope
     with post_form(administrator, base_url + "/password/setup", {
         "token": token, "password": PASSWORD, "confirm_password": PASSWORD,
     }) as response:
-        assert response.geturl().endswith("/library"), response.geturl()
+        assert response.geturl().endswith(("/library", "/setup")), response.geturl()
     run(
         "docker", "compose", "--project-name", project, "exec", "-T", "app",
         "test", "!", "-e", "/data/bootstrap-admin-setup.txt", cwd=source,
@@ -136,7 +136,7 @@ def setup_admin(source: Path, base_url: str, project: str) -> urllib.request.Ope
 def login(base_url: str) -> urllib.request.OpenerDirector:
     administrator = client()
     with post_form(administrator, base_url + "/login", {"username": "admin", "password": PASSWORD}) as response:
-        assert response.geturl().endswith("/library"), response.geturl()
+        assert response.geturl().endswith(("/library", "/setup")), response.geturl()
     return administrator
 
 

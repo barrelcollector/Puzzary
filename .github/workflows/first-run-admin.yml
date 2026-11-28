@@ -75,7 +75,7 @@ jobs:
             --data-urlencode "token=$token" --data-urlencode "password=$password" \
             --data-urlencode "confirm_password=$password" \
             http://127.0.0.1:8790/password/setup)"
-          printf '%s' "$setup_headers" | grep -qi 'location: /library'
+          printf '%s' "$setup_headers" | grep -qi 'location: /setup'
           if docker compose --project-name puzzary-first-run exec -T app test -e /data/bootstrap-admin-setup.txt; then
             echo 'Bootstrap delivery file was not removed after setup.'
             exit 1
@@ -89,7 +89,7 @@ jobs:
           login_headers="$(curl --silent --output /dev/null --dump-header - \
             --data-urlencode 'username=admin' --data-urlencode "password=$password" \
             http://127.0.0.1:8790/login)"
-          printf '%s' "$login_headers" | grep -qi 'location: /library'
+          printf '%s' "$login_headers" | grep -qi 'location: /setup'
 
           logs="$(docker compose --project-name puzzary-first-run logs app)"
           if printf '%s' "$logs" | grep -Fq "$token"; then

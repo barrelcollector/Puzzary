@@ -8,6 +8,8 @@ features, automation, and extension development.
 
 - [Docker deployment](docker-deployment.md): first start, persistent data,
   upgrades, backups, restores, and troubleshooting.
+- [First-run setup wizard](setup-wizard.md): secure ownership, resumable
+  onboarding, configuration checks, and administrator revisit mode.
 - [HTTPS and trusted reverse proxies](https-tls.md): public URLs, secure cookies,
   forwarding rules, native TLS, and verification.
 - [Security policy](../SECURITY.md): supported versions and private reporting.
