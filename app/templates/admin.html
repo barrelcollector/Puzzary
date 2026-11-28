@@ -258,7 +258,6 @@
         </div>
         <span class="action-row">
           <a class="ghost-button" href="/api/puzzles/export">Export Active Bundle</a>
-          <a class="ghost-button" href="/admin/puzzles/manual">Manual Puzzle</a>
           <a class="button-link" href="/admin/generate">Generate</a>
         </span>
       </section>
@@ -453,9 +452,9 @@
       {% set publication_state = puzzle_publication_state(selected_puzzle) if is_edit else 'draft' %}
       <section class="puzzle-head">
         <div>
-          <a class="ghost-link" href="/admin/puzzles">Back to Puzzles</a>
-          <h1>{{ "Edit Puzzle" if is_edit else "Puzzle Builder" }}</h1>
-          <p class="muted">Build a puzzle with the editor provided by its module, preview it, then publish when it feels right.</p>
+          <a class="ghost-link" href="{{ '/admin/puzzles' if is_edit else '/admin/generate' }}">{{ 'Back to Puzzles' if is_edit else 'Back to Generate' }}</a>
+          <h1>{{ "Edit Puzzle" if is_edit else "Advanced Puzzle Builder" }}</h1>
+          <p class="muted">{% if is_edit %}Adjust this puzzle, preview it, then publish when it feels right.{% else %}Use this advanced builder only when the regular Generate flow does not provide the control you need.{% endif %}</p>
           {% if is_edit %}
             <span class="status-pill">{{ publication_state | capitalize }}</span>
             {% if publication_state == 'scheduled' %}<small>Publishes at {{ local_datetime_label(selected_puzzle.publish_at) }} ({{ puzzary_timezone }})</small>{% endif %}
@@ -581,6 +580,11 @@
           <p class="muted">Create puzzles using the setup fields declared by each puzzle module.</p>
         </div>
       </section>
+      <details class="panel narrow-panel">
+        <summary><strong>Advanced manual creation</strong></summary>
+        <p class="muted">Most puzzles should be created with the guided Generate flow below. The advanced builder exposes module-specific manual fields and raw payloads for unusual or unsupported cases.</p>
+        <a class="ghost-button" href="/admin/puzzles/manual">Open Advanced Puzzle Builder</a>
+      </details>
       <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
       <form class="panel narrow-panel generation-form generation-wizard" method="post" action="/admin/generate" data-generation-form data-generation-wizard>
         <div class="wizard-steps" aria-label="Generate puzzle steps">
@@ -1822,7 +1826,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
-  <script src="/static/generation-form.js?v=12"></script>
+  <script src="/static/generation-form.js?v=13"></script>
   <script src="/static/publication-schedule.js?v=1"></script>
   {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
   <script src="/static/manual-builder.js?v=3"></script>
