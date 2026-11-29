@@ -57,10 +57,13 @@ git diff -- tests/visual-baselines
 python scripts/run_core_ci.py visual-smoke
 ```
 
-Approved images are stored in `tests/visual-baselines`. Do not update them only
-to make a failing job green. Confirm that text remains readable, actions are
-reachable, navigation works, and the intended layout change is consistent on
-desktop and phone.
+Approved images are stored by runner operating system under
+`tests/visual-baselines/<platform>`. Linux references are used by GitHub
+Actions and Windows references support local development without weakening the
+pixel threshold for platform-specific font rasterization. Do not update them
+only to make a failing job green. Confirm that text remains readable, actions
+are reachable, navigation works, and the intended layout change is consistent
+on desktop and phone.
 
 ## Device naming
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,8 @@ from qa_runtime import qa_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "scripts" / "visual_matrix.json"
-BASELINE_ROOT = ROOT / "tests" / "visual-baselines"
+BASELINE_PLATFORM = platform.system().lower()
+BASELINE_ROOT = ROOT / "tests" / "visual-baselines" / BASELINE_PLATFORM
 QA_ROOT = qa_directory("visual-matrix")
 DATABASE_PATH = QA_ROOT / "visual.sqlite"
 OUTPUT_ROOT = Path(os.environ.get("PUZZARY_VISUAL_OUTPUT", QA_ROOT / "artifacts")).resolve()

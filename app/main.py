@@ -1230,6 +1230,19 @@ def unique_oidc_display_name(db: Session, value: str) -> str:
     return candidate
 
 
+def oidc_identity_after_provisioning_race(db: Session, issuer: str, subject: str) -> OIDCIdentity | None:
+    """Reuse the identity committed by the winning concurrent JIT callback."""
+    for attempt in range(6):
+        identity = db.scalar(select(OIDCIdentity).where(
+            OIDCIdentity.issuer == issuer, OIDCIdentity.subject == subject
+        ))
+        if identity is not None:
+            return identity
+        db.rollback()
+        time.sleep(0.05 * (attempt + 1))
+    return None
+
+
 OIDC_CLAIM_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 
 
@@ -5166,22 +5179,29 @@ def oidc_callback(
             permission_overrides={},
             roles=[role],
         )
-        db.add(user)
-        db.flush()
-        identity = OIDCIdentity(
-            provider_id=provider.id,
-            user_id=user.id,
-            issuer=result.issuer,
-            subject=result.subject,
-            email=verified_email,
-            display_name=result.display_name,
-            claims=result.claims,
-            last_login_at=utcnow(),
-        )
-        db.add(identity)
-        db.flush()
-        audit(db, user, "user", user.id, "oidc.provisioned", {}, {"provider_id": provider.id})
-        provisioned = True
+        try:
+            db.add(user)
+            db.flush()
+            identity = OIDCIdentity(
+                provider_id=provider.id,
+                user_id=user.id,
+                issuer=result.issuer,
+                subject=result.subject,
+                email=verified_email,
+                display_name=result.display_name,
+                claims=result.claims,
+                last_login_at=utcnow(),
+            )
+            db.add(identity)
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            identity = oidc_identity_after_provisioning_race(db, result.issuer, result.subject)
+            if identity is None:
+                return oidc_failure_redirect("login", "The account could not be provisioned safely. Try again.")
+        else:
+            audit(db, user, "user", user.id, "oidc.provisioned", {}, {"provider_id": provider.id})
+            provisioned = True
     user = db.get(User, identity.user_id)
     if user is not None and not identity.lifecycle_active:
         # A completed signed authorization confirms the IdP permits a fresh
@@ -5243,9 +5263,7 @@ def oidc_callback(
         db.rollback()
         if not provisioned:
             return oidc_failure_redirect("login", "The account could not be updated safely. Try again.")
-        identity = db.scalar(select(OIDCIdentity).where(
-            OIDCIdentity.issuer == result.issuer, OIDCIdentity.subject == result.subject
-        ))
+        identity = oidc_identity_after_provisioning_race(db, result.issuer, result.subject)
         user = db.get(User, identity.user_id) if identity else None
         if identity is None or user is None or not user.is_active:
             return oidc_failure_redirect("login", "The account could not be provisioned safely. Try again.")
