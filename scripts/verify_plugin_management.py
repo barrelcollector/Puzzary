@@ -52,13 +52,47 @@ PACKAGE = PLUGIN_DIR / "example_clock"
     ],
 }), encoding="utf-8")
 (PACKAGE / "plugin.py").write_text("""
-from app.puzzles import GeneratedPuzzle, PuzzleType, register_puzzle_type
+from app.puzzles import GeneratedPuzzle, GenerationField, PuzzleType, register_puzzle_type
 def generate(*args, **kwargs): return GeneratedPuzzle('Clock', '', {}, {}, {}, [], {})
+def build(options): return GeneratedPuzzle(options.get('title') or 'Clock', '', {'kind': 'example_clock'}, {'kind': 'example_clock'}, {'kind': 'example_clock'}, [], {})
 def source(*args, **kwargs): return {}
 def check(*args, **kwargs): return False, 1, 0
 def normalize(*args, **kwargs): return {'answers': {}}
 def count(*args, **kwargs): return 0, 1
-register_puzzle_type(PuzzleType('example_clock', 'Example Clock', generate, source, check, normalize, count, play_script='/plugins/example_clock/static/clock.js'))
+register_puzzle_type(PuzzleType(
+    'example_clock', 'Example Clock', generate, source, check, normalize, count,
+    manual_editor_fields=(GenerationField('face', 'Clock face', required=True),),
+    manual_builder=build,
+    play_script='/plugins/example_clock/static/clock.js',
+))
+""", encoding="utf-8")
+MANUAL_PACKAGE = PLUGIN_DIR / "manual_clock"
+MANUAL_PACKAGE.mkdir()
+manual_manifest = json.loads((PACKAGE / "puzzary-plugin.json").read_text(encoding="utf-8"))
+manual_manifest.update({
+    "slug": "manual_clock",
+    "name": "Manual Clock",
+    "description": "Exercises a manual-only puzzle module.",
+    "templates": "",
+    "static": "",
+    "settings": [],
+    "capabilities": ["puzzles.play"],
+})
+(MANUAL_PACKAGE / "puzzary-plugin.json").write_text(json.dumps(manual_manifest), encoding="utf-8")
+(MANUAL_PACKAGE / "plugin.py").write_text("""
+from app.puzzles import GeneratedPuzzle, GenerationField, PuzzleType, register_puzzle_type
+def generate(*args, **kwargs): return GeneratedPuzzle('Manual Clock', '', {}, {}, {}, [], {})
+def build(options): return GeneratedPuzzle(options.get('title') or 'Manual Clock', '', {'kind': 'manual_clock'}, {'kind': 'manual_clock'}, {'kind': 'manual_clock'}, [], {})
+def source(*args, **kwargs): return {}
+def check(*args, **kwargs): return False, 1, 0
+def normalize(*args, **kwargs): return {'answers': {}}
+def count(*args, **kwargs): return 0, 1
+register_puzzle_type(PuzzleType(
+    'manual_clock', 'Manual Clock', generate, source, check, normalize, count,
+    supports_generator=False,
+    manual_editor_fields=(GenerationField('face', 'Clock face', required=True),),
+    manual_builder=build,
+))
 """, encoding="utf-8")
 ROLLBACK = PLUGIN_DIR / ".example_clock.rollback"
 shutil.copytree(PACKAGE, ROLLBACK)
@@ -172,7 +206,7 @@ try:
         ):
             assert phrase in html, phrase
         assert html.count('action="/admin/plugins/install-official"') == 13
-        assert len(re.findall(r'action="/admin/plugins/[^\"]+/status"', html)) == 1
+        assert len(re.findall(r'action="/admin/plugins/[^\"]+/status"', html)) == 2
         assert "Enabled Modules" not in html
         assert html.index("Additional Installed Modules") < html.index("Add From GitHub")
         assert html.index("Add From GitHub") < html.index("Private GitHub Access")
@@ -181,10 +215,30 @@ try:
 
         generate_page = request.get(BASE + "/admin/generate")
         assert generate_page.ok
-        assert "Advanced manual creation" in generate_page.text()
-        assert 'href="/admin/puzzles/manual"' in generate_page.text()
+        assert "Advanced / Manual" in generate_page.text()
+        assert 'data-creation-form' in generate_page.text()
+        assert 'href="/admin/puzzles/manual"' not in generate_page.text()
+        manual_only_generate = request.get(BASE + "/admin/generate?puzzle_type=manual_clock", max_redirects=0)
+        assert manual_only_generate.status == 303
+        assert manual_only_generate.headers["location"] == "/admin/generate?mode=manual&puzzle_type=manual_clock"
+        manual_page = request.get(BASE + "/admin/generate?mode=manual")
+        assert manual_page.ok and "Module Puzzle Builder" in manual_page.text()
+        manual_only_page = request.get(BASE + "/admin/generate?mode=manual&puzzle_type=manual_clock")
+        assert manual_only_page.ok and 'value="manual_clock" selected' in manual_only_page.text()
+        legacy_manual = request.get(BASE + "/admin/puzzles/manual", max_redirects=0)
+        assert legacy_manual.status == 303 and legacy_manual.headers["location"] == "/admin/generate?mode=manual"
+        legacy_manual_type = request.get(BASE + "/admin/puzzles/manual?puzzle_type=manual_clock", max_redirects=0)
+        assert legacy_manual_type.status == 303
+        assert legacy_manual_type.headers["location"] == "/admin/generate?mode=manual&puzzle_type=manual_clock"
         puzzles_page = request.get(BASE + "/admin/puzzles")
         assert puzzles_page.ok and "Manual Puzzle" not in puzzles_page.text()
+
+        contracts = request.get(BASE + "/api/puzzle-types")
+        assert contracts.ok
+        clock_contract = next(item for item in contracts.json()["puzzle_types"] if item["slug"] == "manual_clock")
+        assert clock_contract["supports_generator"] is False
+        assert clock_contract["supports_manual_editor"] is True
+        assert clock_contract["creation_modes"] == ["manual"]
 
         settings = request.get(BASE + "/admin/settings")
         assert settings.ok and 'href="/admin/plugins"' in settings.text()
@@ -193,7 +247,7 @@ try:
         catalog = request.get(BASE + "/api/plugin-packages/catalog")
         assert catalog.ok and len(catalog.json()["plugins"]) == 12
         status = request.get(BASE + "/api/plugin-packages")
-        assert status.ok and status.json()["external_count"] == 1
+        assert status.ok and status.json()["external_count"] == 2
         assert status.json()["custom_installed"][0]["slug"] == "example_clock"
         github_status = request.get(BASE + "/api/plugin-packages/github-access")
         assert github_status.ok and github_status.json() == {
@@ -318,12 +372,46 @@ try:
             assert login.status == 303
             page = context.new_page()
             page.goto(BASE + "/admin/plugins")
-            assert page.locator(".plugin-card").count() == 14
-            assert page.locator('.plugin-card form[action$="/status"]').count() == 2
+            assert page.locator(".plugin-card").count() == 15
+            assert page.locator('.plugin-card form[action$="/status"]').count() == 3
             assert page.get_by_role("button", name="Update Module").count() == 12
             assert page.locator('form[action="/admin/plugins/install"]').is_visible()
             assert page.locator('form[action="/admin/plugins/install-upload"]').is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            context.close()
+
+        for width in (1280, 390):
+            context = browser.new_context(viewport={"width": width, "height": 900})
+            login = context.request.post(BASE + "/login", form={"username": "admin", "password": ADMIN_PASSWORD}, max_redirects=0)
+            assert login.status == 303
+            page = context.new_page()
+            page.goto(BASE + "/admin/generate")
+            assert page.get_by_role("navigation", name="Puzzle creation mode").is_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.locator('[data-creation-form] input[name="theme"]').evaluate(
+                "element => { element.value = 'Unsaved theme'; element.form.dataset.creationDirty = 'true'; }"
+            )
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.get_by_role("link", name="Advanced / Manual").evaluate("element => element.click()")
+            page.wait_for_timeout(100)
+            assert "mode=manual" not in page.url
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("link", name="Advanced / Manual").evaluate("element => element.click()")
+            page.wait_for_url("**/admin/generate?mode=manual**")
+            assert page.get_by_role("heading", name="Create Puzzle").is_visible()
+            assert page.locator('[data-creation-form] input[name="theme"]').input_value() == "Unsaved theme"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.goto(BASE + "/admin/generate")
+            browser_schemas = page.locator("#generation-schemas").evaluate("element => JSON.parse(element.textContent)")
+            assert browser_schemas["manual_clock"]["supports_generator"] is False
+            assert browser_schemas["manual_clock"]["supports_manual_editor"] is True
+            page.locator('[data-puzzle-type]').select_option("manual_clock")
+            page.wait_for_timeout(500)
+            creation_state = page.locator("[data-creation-form]").evaluate(
+                "form => ({type: form.elements.puzzle_type.value, dirty: form.dataset.creationDirty, supports: form.dataset.supportsGenerator, target: form.dataset.manualModeUrl})"
+            )
+            assert page.url.endswith("/admin/generate?mode=manual&puzzle_type=manual_clock"), (page.url, creation_state)
+            assert page.get_by_label("Clock face").is_visible()
             context.close()
         browser.close()
     print("Plugin web UI, trusted local upload, encrypted settings, metadata, recoverable uninstall, GitHub access, status controls, and supporting APIs passed.")

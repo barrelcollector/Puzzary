@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ puzzle.title }} - Puzzary{% endblock %}
 {% block content %}
+<div class="puzzle-page-shell" data-puzzle-page data-puzzle-type="{{ puzzle.puzzle_type }}">
 <section class="puzzle-head">
   <div>
     <h1>{{ puzzle.title }}</h1>
@@ -17,17 +18,25 @@
     {% endif %}
     {% endif %}
     <code>{{ puzzle.id }}</code>
+    <button type="button" class="ghost-button compact-button puzzle-focus-toggle" data-puzzle-focus-toggle aria-pressed="false" hidden>Focus mode</button>
   </div>
 </section>
 
 {% if publication_state == 'scheduled' %}
-<p class="notice"><strong>Scheduled preview.</strong> This puzzle will publish at {{ local_datetime_label(puzzle.publish_at) }} ({{ puzzary_timezone }}). Only authorized preview users can open it before then.</p>
+<p class="notice puzzle-publication-notice"><strong>Scheduled preview.</strong> This puzzle will publish at {{ local_datetime_label(puzzle.publish_at) }} ({{ puzzary_timezone }}). Only authorized preview users can open it before then.</p>
 {% elif publication_state == 'draft' %}
-<p class="notice"><strong>Draft preview.</strong> This puzzle is not published.</p>
+<p class="notice puzzle-publication-notice"><strong>Draft preview.</strong> This puzzle is not published.</p>
 {% endif %}
 
-{% include 'group_solve.html' %}
-{% include 'series_progress.html' %}
+<section class="puzzle-secondary" data-puzzle-secondary data-expanded="{{ 'true' if group_id else 'false' }}" data-active-group="{{ 'true' if group_id else 'false' }}">
+  <button type="button" class="ghost-button puzzle-secondary-toggle" data-puzzle-secondary-toggle aria-expanded="{{ 'true' if group_id else 'false' }}" aria-controls="puzzle-secondary-content" hidden>
+    {{ 'Group Solve controls' if group_id else 'Details, Group Solve & series' }}
+  </button>
+  <div id="puzzle-secondary-content" class="puzzle-secondary-content" data-puzzle-secondary-content>
+    {% include 'group_solve.html' %}
+    {% include 'series_progress.html' %}
+  </div>
+</section>
 <div id="puzzle-play-context" data-puzzle="{{ puzzle.id }}" data-group="{{ 'true' if group_id else 'false' }}" hidden></div>
 
 <section
@@ -48,8 +57,8 @@
   </div>
 </section>
 
-<section class="puzzle-layout">
-  <div class="panel">
+<section class="puzzle-layout" data-puzzle-layout>
+  <div class="panel puzzle-play-panel puzzle-play-panel--{{ puzzle.puzzle_type }}" data-puzzle-play-area>
     {% if has_puzzle_template %}
       {% include puzzle_template %}
     {% endif %}
@@ -88,7 +97,7 @@
     </details>
 
     {% if not current_user.is_guest and current_user.can('puzzles.solutions') %}
-      <details class="panel" id="admin-solution">
+      <details class="panel puzzle-focus-optional" id="admin-solution">
         <summary>Admin Solution</summary>
         {% if has_solution_template %}
           {% include solution_template %}
@@ -100,13 +109,13 @@
     {% endif %}
 
     {% if not group_id and not current_user.is_guest %}
-    <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/reset">
+    <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/reset" data-puzzle-reset>
       <h2>Reset Puzzle</h2>
       <p class="muted">Clear your saved progress and answer attempts for this puzzle.</p>
       <button type="submit" class="danger-button">Reset</button>
     </form>
 
-    <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/photos" enctype="multipart/form-data">
+    <form class="panel puzzle-focus-optional" method="post" action="/web/puzzles/{{ puzzle.id }}/photos" enctype="multipart/form-data" data-puzzle-upload-work>
       <h2>Upload Work</h2>
       <label>
         Notes
@@ -132,7 +141,7 @@
 </section>
 
 {% if not current_user.is_guest %}
-<section class="history">
+<section class="history puzzle-focus-optional">
   {% if not playable_puzzle_type and puzzle_type_definition %}
     <div class="panel">
       <h2>Attempts</h2>
@@ -181,9 +190,11 @@
   </div>
 </section>
 {% endif %}
+</div>
 <script src="/static/celebration.js?v=4"></script>
 <script src="/static/group-solve.js?v=17"></script>
 <script src="/static/puzzle-actions.js?v=4"></script>
+<script src="/static/puzzle-focus.js?v=1"></script>
 {% if offline_eligible %}<script src="/static/offline-puzzles.js?v=2"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
 {% endblock %}

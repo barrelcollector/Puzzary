@@ -11,9 +11,13 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from http.cookiejar import CookieJar
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import HTTPCookieProcessor, build_opener
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -32,6 +36,7 @@ IDP_BASE = f"http://127.0.0.1:{IDP_PORT}"
 SESSION_SECRET = "isolated-oidc-session-secret"
 CLIENT_ID = "puzzary-qa-client"
 CLIENT_SECRET = "puzzary-qa-secret"
+LIFECYCLE_SECRET = "puzzary-qa-lifecycle-secret-32-characters"
 
 os.environ["DATABASE_URL"] = f"sqlite:///{QA_DB.as_posix()}"
 os.environ["SESSION_SECRET"] = SESSION_SECRET
@@ -45,8 +50,8 @@ from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
 from app.main import hash_password, hash_secret
-from app.models import OIDCIdentity, OIDCProvider, User
-from app.permissions import initialize_permissions
+from app.models import OIDCAccessDecision, OIDCIdentity, OIDCLifecycleEvent, OIDCProvider, PermissionRole, User
+from app.permissions import effective_permissions, initialize_permissions
 
 
 PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -193,6 +198,8 @@ with SessionLocal() as db:
         email="player@example.test",
         is_active=True,
         password_hash=hash_password("Player-test-123"),
+        api_token_hash=hash_secret("oidc-player-api-token"),
+        api_token_prefix="oidc-play",
     )
     db.add_all([admin, player])
     db.commit()
@@ -258,6 +265,9 @@ try:
                 "scopes": "openid profile email",
                 "provisioning_mode": "link_only",
                 "enabled": "on",
+                "lifecycle_webhook_secret": LIFECYCLE_SECRET,
+                "lifecycle_sync_enabled": "on",
+                "lifecycle_disable_local_access": "on",
             },
             max_redirects=0,
         )
@@ -300,6 +310,107 @@ try:
             signed_in.text()[:500],
         )
 
+        api_headers = {"Authorization": "Bearer oidc-admin-api-token"}
+        lifecycle_url = f"{PUZZARY_BASE}/api/oidc/providers/{provider_id}/lifecycle"
+        lifecycle_headers = {"Authorization": f"Bearer {LIFECYCLE_SECRET}"}
+        base_event_time = datetime.now(timezone.utc)
+        rejected = anonymous.post(lifecycle_url, headers={"Authorization": "Bearer wrong"}, data={
+            "event_id": "invalid-secret-event",
+            "issuer": IDP_BASE,
+            "subject": "qa-player-subject",
+            "active": False,
+            "occurred_at": base_event_time.isoformat(),
+        })
+        assert rejected.status == 401
+        deactivate_payload = {
+            "event_id": "deactivate-player-1",
+            "issuer": IDP_BASE,
+            "subject": "qa-player-subject",
+            "active": False,
+            "occurred_at": base_event_time.isoformat(),
+        }
+        deactivated = anonymous.post(lifecycle_url, headers=lifecycle_headers, data=deactivate_payload)
+        assert deactivated.ok and deactivated.json() == {"status": "processed", "processed": True}
+        duplicate = anonymous.post(lifecycle_url, headers=lifecycle_headers, data=deactivate_payload)
+        assert duplicate.ok and duplicate.json()["status"] == "duplicate"
+        out_of_order = anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "out-of-order-activation",
+            "active": True,
+            "occurred_at": (base_event_time - timedelta(seconds=1)).isoformat(),
+        })
+        assert out_of_order.ok and out_of_order.json()["status"] == "ignored"
+        with SessionLocal() as db:
+            player = db.get(User, player_id)
+            identity = db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == player_id))
+            assert player and not player.is_active and player.api_token_hash is None
+            assert identity and not identity.lifecycle_active and identity.user_disabled_by_lifecycle
+            assert len(list(db.scalars(select(OIDCLifecycleEvent)))) == 2
+        revoked_page = sso_context.request.get(PUZZARY_BASE + "/account")
+        assert revoked_page.ok and 'data-signed-in="false"' in revoked_page.text()
+        blocked_local = browser.new_context()
+        blocked_response = login(blocked_local, "OIDC Player", "Player-test-123")
+        assert blocked_response.status == 303 and "invalid" in blocked_response.headers["location"].lower()
+
+        reactivated = anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "reactivate-player-1",
+            "active": True,
+            "occurred_at": (base_event_time + timedelta(seconds=1)).isoformat(),
+        })
+        assert reactivated.ok and reactivated.json()["processed"] is True
+        fresh_local = browser.new_context()
+        assert login(fresh_local, "OIDC Player", "Player-test-123").status == 303
+        assert fresh_local.request.get(PUZZARY_BASE + "/account").ok
+
+        retained_local = anonymous.patch(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}",
+            headers=api_headers,
+            data={"lifecycle_disable_local_access": False},
+        )
+        assert retained_local.ok and retained_local.json()["lifecycle_disable_local_access"] is False
+        retained_event_time = base_event_time + timedelta(seconds=2)
+        retained_deactivation = anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "deactivate-retain-local",
+            "occurred_at": retained_event_time.isoformat(),
+        })
+        assert retained_deactivation.ok
+        with SessionLocal() as db:
+            assert db.get(User, player_id).is_active
+            assert not db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == player_id)).lifecycle_active
+        retained_login = browser.new_context()
+        assert login(retained_login, "OIDC Player", "Player-test-123").status == 303
+        assert anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "reactivate-retain-local",
+            "active": True,
+            "occurred_at": (retained_event_time + timedelta(seconds=1)).isoformat(),
+        }).ok
+        restored_secure_default = anonymous.patch(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}",
+            headers=api_headers,
+            data={"lifecycle_disable_local_access": True},
+        )
+        assert restored_secure_default.ok
+
+        fresh_sso = browser.new_context()
+        assert fresh_sso.request.get(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start").ok
+        now = int(time.time())
+        logout_token = jwt.encode({
+            "iss": IDP_BASE,
+            "sub": "qa-player-subject",
+            "aud": CLIENT_ID,
+            "iat": now,
+            "jti": "backchannel-player-1",
+            "events": {"http://schemas.openid.net/event/backchannel-logout": {}},
+        }, PRIVATE_KEY, algorithm="RS256", headers={"kid": "qa-key"})
+        logout_url = f"{PUZZARY_BASE}/auth/oidc/{provider_id}/backchannel-logout"
+        assert anonymous.post(logout_url, form={"logout_token": "not-a-signed-token"}).status == 400
+        assert anonymous.post(logout_url, form={"logout_token": logout_token}).ok
+        assert anonymous.post(logout_url, form={"logout_token": logout_token}).ok
+        assert 'data-signed-in="false"' in fresh_sso.request.get(PUZZARY_BASE + "/account").text()
+
         with SessionLocal() as db:
             before_users = len(list(db.scalars(select(User))))
         IDP_USER.update({
@@ -327,14 +438,98 @@ try:
         assert CLIENT_SECRET not in listing_text
         assert "client_secret" not in listing_payload["providers"][0]
         assert listing_payload["providers"][0]["has_client_secret"] is True
+        assert LIFECYCLE_SECRET not in listing_text
+        assert "lifecycle_webhook_secret" not in listing_payload["providers"][0]
+        assert listing_payload["providers"][0]["has_lifecycle_webhook_secret"] is True
+        assert listing_payload["providers"][0]["backchannel_logout_url"].endswith("/backchannel-logout")
+        assert listing_payload["providers"][0]["recent_lifecycle_events"]
+        assert all("subject" not in event and "event_hash" not in event for event in listing_payload["providers"][0]["recent_lifecycle_events"])
+        assert all("subject" not in event and "subject_hash" not in event for event in listing_payload["providers"][0]["recent_access_decisions"])
         assert listing_payload["local_accounts_default"] is True
+
+        with SessionLocal() as db:
+            admin_role_id = db.scalar(select(PermissionRole.id).where(PermissionRole.name == "Admin"))
+        unsafe_default = anonymous.patch(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}",
+            headers=api_headers,
+            data={"provisioning_mode": "jit", "default_role_id": admin_role_id},
+        )
+        assert unsafe_default.status == 400 and "must not grant more access" in unsafe_default.text()
 
         changed = anonymous.patch(
             f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}",
             headers=api_headers,
-            data={"provisioning_mode": "jit"},
+            data={
+                "provisioning_mode": "jit",
+                "admission_claim": "groups",
+                "admission_values": ["puzzary-users"],
+                "sync_mappings_on_login": True,
+            },
         )
         assert changed.ok and changed.json()["provisioning_mode"] == "jit"
+
+        with SessionLocal() as db:
+            publisher = db.scalar(select(PermissionRole).where(PermissionRole.name == "Publisher"))
+            publisher_id = publisher.id
+        group_response = anonymous.post(
+            f"{PUZZARY_BASE}/api/admin/access-groups", headers=api_headers,
+            data={"name": "OIDC Editors", "description": "QA mapped access", "role_ids": [publisher_id]},
+        )
+        assert group_response.ok, group_response.text()
+        mapped_group_id = group_response.json()["id"]
+        unapproved_mapping = anonymous.post(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}/mappings",
+            headers=api_headers,
+            data={
+                "source_claim": "roles", "external_value": "puzzle-editor",
+                "target_group_id": mapped_group_id,
+            },
+        )
+        assert unapproved_mapping.status == 400 and "explicit approval" in unapproved_mapping.text()
+        mapping_response = anonymous.post(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}/mappings",
+            headers=api_headers,
+            data={
+                "source_claim": "roles",
+                "external_value": "puzzle-editor",
+                "target_group_id": mapped_group_id,
+                "privileged_approved": True,
+            },
+        )
+        assert mapping_response.ok, mapping_response.text()
+        preview = anonymous.post(
+            f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}/preview",
+            headers=api_headers,
+            data={"claims": {"groups": ["puzzary-users"], "roles": ["puzzle-editor"]}},
+        )
+        assert preview.ok and preview.json()["admitted"] is True
+        assert preview.json()["matched_groups"][0]["name"] == "OIDC Editors"
+
+        with SessionLocal() as db:
+            users_before_denial = len(list(db.scalars(select(User))))
+        IDP_USER.update({
+            "sub": "jit-denied-subject", "name": "Denied JIT User",
+            "email": "denied@example.test", "email_verified": True,
+            "groups": ["other-group"], "roles": ["puzzle-editor"],
+        })
+        denied_jit = browser.new_context().request.get(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start")
+        assert denied_jit.ok and "not a member" in denied_jit.text()
+        with SessionLocal() as db:
+            assert len(list(db.scalars(select(User)))) == users_before_denial
+            denied_event = db.scalar(select(OIDCAccessDecision).where(
+                OIDCAccessDecision.decision == "denied"
+            ))
+            assert denied_event and denied_event.subject_hash != "jit-denied-subject"
+
+        IDP_USER.update({
+            "sub": "jit-malformed-subject", "name": "Malformed JIT User",
+            "email": "malformed@example.test", "email_verified": True,
+            "groups": ["puzzary-users"], "roles": {"unexpected": "object"},
+        })
+        malformed_jit = browser.new_context().request.get(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start")
+        assert malformed_jit.ok and "unsupported value" in malformed_jit.text()
+        with SessionLocal() as db:
+            assert len(list(db.scalars(select(User)))) == users_before_denial
 
         IDP_USER.update({
             "sub": "jit-player-subject",
@@ -342,6 +537,8 @@ try:
             "preferred_username": "jit-player",
             "email": "jit@example.test",
             "email_verified": True,
+            "groups": ["puzzary-users"],
+            "roles": ["puzzle-editor"],
         })
         jit_context = browser.new_context()
         jit_login = jit_context.request.get(
@@ -352,6 +549,53 @@ try:
             jit_user = db.scalar(select(User).where(User.display_name == "JIT Player"))
             assert jit_user and not jit_user.is_admin and not jit_user.password_hash
             assert [role.name for role in jit_user.roles] == ["Player"]
+            assert "puzzles.generate" in effective_permissions(jit_user)
+            identity = db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == jit_user.id))
+            assert len(identity.managed_group_grants) == 1
+            manual_role = PermissionRole(name="Manual JIT Marker", permissions=["content.view"])
+            db.add(manual_role)
+            jit_user.roles.append(manual_role)
+            db.commit()
+            jit_user_id = jit_user.id
+
+        # A missing mapping claim is not interpreted as authoritative empty.
+        IDP_USER.pop("roles")
+        assert browser.new_context().request.get(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start").ok
+        with SessionLocal() as db:
+            identity = db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == jit_user_id))
+            assert len(identity.managed_group_grants) == 1
+            assert "Manual JIT Marker" in {role.name for role in db.get(User, jit_user_id).roles}
+
+        # A present claim without the mapped value revokes only the managed grant.
+        IDP_USER["roles"] = []
+        assert browser.new_context().request.get(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start").ok
+        with SessionLocal() as db:
+            identity = db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == jit_user_id))
+            assert len(identity.managed_group_grants) == 0
+            assert "Manual JIT Marker" in {role.name for role in db.get(User, jit_user_id).roles}
+
+        IDP_USER.update({
+            "sub": "concurrent-jit-subject", "name": "Concurrent JIT User",
+            "email": "concurrent@example.test", "email_verified": True,
+            "groups": ["puzzary-users"], "roles": [],
+        })
+        start_barrier = threading.Barrier(2)
+
+        def concurrent_jit_login() -> str:
+            opener = build_opener(HTTPCookieProcessor(CookieJar()))
+            start_barrier.wait(timeout=5)
+            with opener.open(f"{PUZZARY_BASE}/auth/oidc/{provider_id}/start", timeout=15) as response:
+                return response.read().decode("utf-8")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent_pages = list(executor.map(lambda _index: concurrent_jit_login(), range(2)))
+        assert all('data-signed-in="true"' in page for page in concurrent_pages)
+        with SessionLocal() as db:
+            concurrent_identities = list(db.scalars(select(OIDCIdentity).where(
+                OIDCIdentity.subject == "concurrent-jit-subject"
+            )))
+            assert len(concurrent_identities) == 1
+            assert db.get(User, concurrent_identities[0].user_id).display_name == "Concurrent JIT User"
 
         oidc_only = anonymous.put(
             PUZZARY_BASE + "/api/admin/oidc/settings",
@@ -374,7 +618,53 @@ try:
         assert page.goto(PUZZARY_BASE + "/admin/settings").ok
         assert page.locator("text=OpenID Connect Providers").is_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        assert page.goto(PUZZARY_BASE + "/admin/roles").ok
+        assert page.locator("text=Access Groups").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        assert page.goto(f"{PUZZARY_BASE}/admin/users/{jit_user_id}?tab=security").ok
+        assert page.locator("text=Last mapping sync").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
         page.close()
+
+        manual_event_time = base_event_time + timedelta(seconds=4)
+        assert anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "deactivate-before-manual-disable",
+            "occurred_at": manual_event_time.isoformat(),
+        }).ok
+        manually_disabled = admin_context.request.post(
+            f"{PUZZARY_BASE}/admin/users/{player_id}",
+            form={"display_name": "OIDC Player", "email": "player@example.test", "is_active": "off"},
+            max_redirects=0,
+        )
+        assert manually_disabled.status == 303
+        assert anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "reactivate-after-manual-disable",
+            "active": True,
+            "occurred_at": (manual_event_time + timedelta(seconds=1)).isoformat(),
+        }).ok
+        unmatched = anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "unmatched-external-user",
+            "subject": "not-linked-to-puzzary",
+            "occurred_at": (manual_event_time + timedelta(seconds=2)).isoformat(),
+        })
+        assert unmatched.ok and unmatched.json()["status"] == "unmatched"
+        wrong_issuer = anonymous.post(lifecycle_url, headers=lifecycle_headers, data={
+            **deactivate_payload,
+            "event_id": "wrong-issuer",
+            "issuer": "http://127.0.0.1:8893",
+            "occurred_at": (manual_event_time + timedelta(seconds=3)).isoformat(),
+        })
+        assert wrong_issuer.status == 400
+        with SessionLocal() as db:
+            player = db.get(User, player_id)
+            identity = db.scalar(select(OIDCIdentity).where(OIDCIdentity.user_id == player_id))
+            admin = db.get(User, admin_id)
+            assert player and not player.is_active
+            assert identity and identity.lifecycle_active and not identity.user_disabled_by_lifecycle
+            assert admin and admin.is_active
 
         disabled = anonymous.patch(
             f"{PUZZARY_BASE}/api/admin/oidc/providers/{provider_id}",
@@ -394,7 +684,9 @@ try:
 
     print(
         "OIDC default-local mode, encrypted secrets, discovery, PKCE S256, signed ID tokens, "
-        "explicit linking, no email auto-merge, player-only JIT, redacted API, admin recovery, "
+        "explicit linking, no email auto-merge, safe JIT admission and managed claim mapping, "
+        "manual grant preservation, redacted API, admin recovery, "
+        "signed back-channel logout, authenticated replay-safe lifecycle revocation, local-access policy, "
         "safe local fallback, and responsive settings UI passed."
     )
 finally:

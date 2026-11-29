@@ -708,7 +708,12 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         raise HTTPException(413, 'Group patch is too large')
     if any(len(k) > 80 or len(v) > plugin.collaboration_value_limit for k, v in payload.changes.items()):
         raise HTTPException(422, 'Cell value too long')
-    action = {**payload.model_dump(mode='json'), '_actor': user.id, **collaboration_context(db, group)}
+    action = {
+        **payload.model_dump(mode='json'),
+        '_actor': user.id,
+        '_can_moderate': can_manage_group(user, group),
+        **collaboration_context(db, group),
+    }
     before_state = deepcopy(group.state)
     try: state = plugin.collaboration(group.state, action, puzzle.solution_payload)
     except ValueError as error: raise HTTPException(422, str(error))

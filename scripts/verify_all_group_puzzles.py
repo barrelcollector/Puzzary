@@ -72,10 +72,11 @@ try:
             response = host.request.post(base+f'/api/puzzles/all-{kind}/groups', data={})
             assert response.ok, (kind, response.text())
             groups[kind] = response.json()
-        print('All ten modules expose Group Solve and create sessions.')
+        print(f'All {len(generated)} modules expose Group Solve and create sessions.')
 
         def attribution_change(kind, item):
             solution = item.solution_payload
+            if kind == 'color': return {solution['region_ids'][0]:'#FF0000'}, 'patch', ''
             if kind == 'word_search': return {}, 'hint', ''
             if kind == 'maze': return {'path':json.dumps(solution['path'][:2],separators=(',',':'))}, 'patch', ''
             if kind == 'minesweeper': return {}, 'reveal_cell', next(iter(solution['counts']))
@@ -107,7 +108,7 @@ try:
             assert owners,kind
             assert all('value' not in owner and 'answer' not in owner for owner in owners.values()),kind
             assert host.request.post(endpoint+'/close',data={}).ok
-        print('All ten modules report typed, timestamped attribution without embedding answer values.')
+        print(f'All {len(generated)} modules report typed, timestamped attribution without embedding answer values.')
 
         # Colors remain unique/stable for late joins, and departed contributors retain credit.
         color_info = host.request.post(base+'/api/puzzles/all-takuzu/groups',data={}).json()
@@ -246,6 +247,59 @@ try:
         a.get_by_role('button', name='Next Word', exact=True).click()
         assert a.locator('.spell-definition').inner_text() == 'A canine'
         print('Spell It shares edits, hints/budgets, checking and progression without losing focus.')
+
+        endpoint = open_group('color')
+        color_solution = generated['color'].solution_payload
+        color_regions = color_solution['region_ids']
+        color_palette = generated['color'].play_payload['palette']
+        first_color = color_palette[0]['color']
+        second_color = color_palette[1]['color']
+        for page in pages: page.locator('.color-play details summary').click()
+        a.locator(f'[data-color="{first_color}"]').click()
+        b.locator(f'[data-color="{second_color}"]').click()
+        b.locator('[data-zoom]').evaluate('(node) => { node.value = 200; node.dispatchEvent(new Event("input", {bubbles:true})); }')
+        a.locator(f'[data-region-button="{color_regions[0]}"]').click()
+        b.wait_for_function('''([key,color]) => {
+          const button = document.querySelector(`[data-region-button="${key}"]`);
+          return button?.classList.contains('group-owned') && button.title.includes('QA Host')
+            && document.querySelector(`[data-color="${color}"]`).getAttribute('aria-pressed') === 'true';
+        }''', arg=[color_regions[0], second_color])
+        assert b.locator('[data-zoom]').input_value() == '200'
+        b.locator(f'[data-region-button="{color_regions[0]}"]').click()
+        a.wait_for_function('''key => {
+          const button = document.querySelector(`[data-region-button="${key}"]`);
+          return button?.title.includes('QA Player') && document.querySelector('[data-undo]').disabled;
+        }''', arg=color_regions[0])
+        assert host.request.get(endpoint).json()['state']['answers'][color_regions[0]] == second_color
+
+        # Same-region stale edits are rejected, while a participant cannot invoke
+        # the destructive reset even by bypassing the disabled browser control.
+        revision = host.request.get(endpoint).json()['revision']
+        act(endpoint, host, {color_regions[1]:first_color}, revision=revision)
+        act(endpoint, player, {color_regions[1]:second_color}, revision=revision, status=409)
+        act(endpoint, player, kind='reset', status=422)
+        b.wait_for_function('document.querySelector("[data-reset]").disabled')
+        assert a.locator('[data-reset]').is_enabled()
+        a.once('dialog', lambda dialog: dialog.accept())
+        a.locator('[data-reset]').click()
+        b.wait_for_function('document.querySelector(".color-status").textContent.startsWith("0 of")')
+        assert host.request.get(endpoint).json()['state']['answers'] == {}
+
+        a.locator('[data-complete]').click()
+        b.wait_for_function('document.querySelector(".color-status").textContent.includes("marked complete")')
+        b.reload(); b.wait_for_function('!document.querySelector(".puzzle-layout > .panel").inert')
+        assert 'marked complete' in b.locator('.color-status').inner_text().lower()
+
+        mobile_color = browser.new_context(viewport={'width':390, 'height':844}, has_touch=True, is_mobile=True)
+        mobile_color.add_cookies([{'name':'session', 'value':cookie(ids[1]), 'url':base}])
+        mobile_page = mobile_color.new_page(); mobile_page.goto(base+groups['color']['url'])
+        mobile_page.wait_for_function('!document.querySelector(".puzzle-layout > .panel").inert')
+        assert mobile_page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert 'marked complete' in mobile_page.locator('.color-status').inner_text().lower()
+        mobile_color.close()
+        with SessionLocal() as db:
+            assert db.query(PuzzleProgress).filter_by(puzzle_id='all-color').count() == 0
+        print('Color shares fills and completion, preserves local tools, rejects stale overwrite and participant reset, reconnects, and fits mobile.')
 
         endpoint = open_group('maze')
         route = generated['maze'].solution_payload['path']

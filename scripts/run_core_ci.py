@@ -41,20 +41,29 @@ CHECK_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
     "plugins": (
         ("scripts/verify_plugin_management.py",),
     ),
+    "visual-smoke": (
+        ("scripts/verify_visual_matrix.py", "--mode", "smoke"),
+    ),
+    "visual-full": (
+        ("scripts/verify_visual_matrix.py", "--mode", "full"),
+    ),
     "postgres": (
         ("scripts/verify_permissions.py",),
     ),
 }
 
 
-def run_group(group: str) -> None:
+def run_group(group: str, *, update_visual_baselines: bool = False) -> None:
     checks = CHECK_GROUPS[group]
     with tempfile.TemporaryDirectory(prefix=f"puzzary-ci-{group}-") as temporary:
         group_root = Path(temporary)
         plugin_root = group_root / "official-plugins"
         archive_directory = os.getenv("PUZZARY_OFFICIAL_PLUGIN_ARCHIVE_DIR", "").strip()
         install_official_plugins(plugin_root, Path(archive_directory) if archive_directory else None)
-        for index, arguments in enumerate(checks, start=1):
+        for index, configured_arguments in enumerate(checks, start=1):
+            arguments = list(configured_arguments)
+            if update_visual_baselines and group.startswith("visual-"):
+                arguments.append("--update-baselines")
             check_root = group_root / f"{index:02d}"
             check_root.mkdir()
             environment = os.environ.copy()
@@ -87,8 +96,15 @@ def run_group(group: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("group", choices=sorted(CHECK_GROUPS))
+    parser.add_argument(
+        "--update-visual-baselines",
+        action="store_true",
+        help="Replace approved screenshots while running a visual group; review every changed image before committing.",
+    )
     args = parser.parse_args()
-    run_group(args.group)
+    if args.update_visual_baselines and not args.group.startswith("visual-"):
+        parser.error("--update-visual-baselines is only valid for visual-smoke or visual-full")
+    run_group(args.group, update_visual_baselines=args.update_visual_baselines)
 
 
 if __name__ == "__main__":

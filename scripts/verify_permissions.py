@@ -60,6 +60,10 @@ with SessionLocal() as db:
         u=User(display_name=name,is_active=True,is_admin=role=='Admin',permissions_initialized=True,
                permission_overrides={},roles=[roles[role]],password_hash=hash_password('isolated-password'))
         db.add(u); db.flush(); ids[name]=u.id
+    for name, permission in [('Generate only', 'puzzles.generate'), ('Create only', 'puzzles.create')]:
+        u=User(display_name=name,is_active=True,permissions_initialized=True,
+               permission_overrides={permission:True},roles=[roles['Player']],password_hash=hash_password('isolated-password'))
+        db.add(u); db.flush(); ids[name]=u.id
     publisher=db.get(User,ids['Publisher'])
     publisher.api_token_hash=hash_secret('isolated-permission-token')
     db.get(Puzzle,'mine').created_by_id=publisher.id
@@ -94,6 +98,13 @@ try:
         assert player.request.get(base+'/admin').status==403
         assert player.request.get(base+'/generate').status==403
         assert player.request.post(base+'/api/puzzles/generate',data={'puzzle_type':'takuzu'}).status==403
+        generate_only,create_only=contexts['Generate only'],contexts['Create only']
+        assert generate_only.request.get(base+'/admin/generate').ok
+        assert generate_only.request.get(base+'/admin/generate?mode=manual').status==403
+        assert create_only.request.get(base+'/admin/generate').status==403
+        assert create_only.request.get(base+'/admin/generate?mode=manual').ok
+        legacy_manual=create_only.request.get(base+'/admin/puzzles/manual',max_redirects=0)
+        assert legacy_manual.status==303 and legacy_manual.headers['location']=='/admin/generate?mode=manual'
         assert player.request.get(base+'/admin/users').status==403
         assert post(player,f'/admin/users/{ids["Player"]}/permissions',{'roles':'1'}).status==403
         assert post(manager,'/admin/users',{'display_name':'Escalation','is_admin':'on'}).status==403

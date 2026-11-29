@@ -85,7 +85,9 @@
     const selector = manual ? '[data-manual-puzzle-type]' : '[data-puzzle-type]';
     const schema = schemas[form.querySelector(selector)?.value] || {};
     const fields = manual ? schema.manual_editor_fields : schema.generation_fields;
-    const active = !manual || form.querySelector('input[data-manual-mode]:checked')?.value === 'helper';
+    const active = manual
+      ? form.querySelector('input[data-manual-mode]:checked')?.value === 'helper'
+      : form.dataset.supportsGenerator !== 'false';
     (fields || []).forEach(field => {
       if (!Object.keys(field.enabled_when || {}).length) return;
       const control = form.querySelector(`[name="${prefix}${field.name}"]`);
@@ -252,13 +254,83 @@
   function updateForm(form) {
     const typeSelect = form.querySelector("[data-puzzle-type]");
     const schema = schemas[typeSelect ? typeSelect.value : ""] || {};
+    const supportsGenerator = schema.supports_generator !== false;
     const needsWordBank = Boolean(schema.needs_word_bank);
     const usesTheme = !needsWordBank && schema.theme_mode !== "none";
-    form.querySelectorAll('[data-source-group="word_bank"]').forEach((group) => setGroupVisible(group, needsWordBank));
-    form.querySelectorAll('[data-source-group="theme"]').forEach((group) => setGroupVisible(group, usesTheme));
-    form.querySelectorAll('[data-source-group="none"]').forEach((group) => setGroupVisible(group, !needsWordBank && !usesTheme));
+    form.querySelectorAll('[data-source-group="word_bank"]').forEach((group) => setGroupVisible(group, supportsGenerator && needsWordBank));
+    form.querySelectorAll('[data-source-group="theme"]').forEach((group) => setGroupVisible(group, supportsGenerator && usesTheme));
+    form.querySelectorAll('[data-source-group="none"]').forEach((group) => setGroupVisible(group, supportsGenerator && !needsWordBank && !usesTheme));
     renderFields(form, schema);
+    form.querySelectorAll('[data-generation-fields] input, [data-generation-fields] select, [data-generation-fields] textarea')
+      .forEach((control) => { if (!supportsGenerator) control.disabled = true; });
+    const creationNote = form.querySelector("[data-creation-mode-note]");
+    if (creationNote) {
+      creationNote.classList.toggle("is-hidden", supportsGenerator);
+      creationNote.textContent = supportsGenerator
+        ? ""
+        : `${schema.label || "This puzzle type"} uses Advanced / Manual creation. Opening its module editor…`;
+    }
+    const nextButton = form.querySelector("[data-wizard-next]");
+    const submitButton = form.querySelector("[data-wizard-submit]");
+    if (nextButton) nextButton.disabled = !supportsGenerator;
+    if (submitButton) submitButton.disabled = !supportsGenerator;
+    form.dataset.supportsGenerator = supportsGenerator ? "true" : "false";
     renderSummary(form);
+  }
+
+  function manualModeUrl(form, puzzleType) {
+    const base = form.dataset.manualModeUrl;
+    if (!base) return "";
+    return `${base}${base.includes("?") ? "&" : "?"}puzzle_type=${encodeURIComponent(puzzleType)}`;
+  }
+
+  const sharedCreationFields = [
+    "theme", "difficulty", "offline_allowed", "publish_at", "completion_message", "visibility",
+  ];
+  const sharedCreationStorageKey = "puzzary.pending-creation-metadata";
+
+  function preserveSharedCreationMetadata(form) {
+    const values = {};
+    sharedCreationFields.forEach((name) => {
+      const control = form.elements.namedItem(name);
+      if (control && typeof control.value === "string") values[name] = control.value;
+    });
+    try {
+      window.sessionStorage.setItem(sharedCreationStorageKey, JSON.stringify(values));
+    } catch (_error) {
+      // Mode switching still works when browser storage is unavailable.
+    }
+  }
+
+  function restoreSharedCreationMetadata(form) {
+    try {
+      const raw = window.sessionStorage.getItem(sharedCreationStorageKey);
+      window.sessionStorage.removeItem(sharedCreationStorageKey);
+      if (!raw) return;
+      const values = JSON.parse(raw);
+      sharedCreationFields.forEach((name) => {
+        const control = form.elements.namedItem(name);
+        if (control && typeof values[name] === "string") control.value = values[name];
+      });
+    } catch (_error) {
+      // Ignore malformed or unavailable session storage.
+    }
+  }
+
+  function openManualOnlyType(form, typeSelect, previousType) {
+    const schema = schemas[typeSelect.value] || {};
+    if (schema.supports_generator !== false || !schema.supports_manual_editor) return false;
+    const target = manualModeUrl(form, typeSelect.value);
+    if (!target) return false;
+    const hasUnsavedWork = form.dataset.creationDirty === "true";
+    if (hasUnsavedWork && !window.confirm("Switching creation mode will discard unsaved changes. Continue?")) {
+      typeSelect.value = previousType;
+      updateForm(form);
+      return true;
+    }
+    preserveSharedCreationMetadata(form);
+    window.location.assign(target);
+    return true;
   }
 
   forms.forEach((form) => {
@@ -270,10 +342,15 @@
 
     const typeSelect = form.querySelector("[data-puzzle-type]");
     if (typeSelect) {
+      typeSelect.dataset.previousValue = typeSelect.value;
       typeSelect.addEventListener("change", () => {
+        const previousType = typeSelect.dataset.previousValue || "";
+        if (openManualOnlyType(form, typeSelect, previousType)) return;
+        typeSelect.dataset.previousValue = typeSelect.value;
         updateForm(form);
         showStep(form, Number(form.dataset.currentStep || 0));
       });
+      if (openManualOnlyType(form, typeSelect, typeSelect.value)) return;
     }
 
     const nextButton = form.querySelector("[data-wizard-next]");
@@ -388,4 +465,41 @@
       input.addEventListener("change", () => updateManualMode(form));
     });
   });
+
+  const creationForm = document.querySelector("[data-creation-form]");
+  const creationModeLinks = Array.from(document.querySelectorAll("[data-creation-mode-link]"));
+  function selectedCreationType() {
+    return creationForm?.querySelector("[data-puzzle-type], [data-manual-puzzle-type]")?.value || "";
+  }
+  function updateCreationModeLinks() {
+    const puzzleType = selectedCreationType();
+    creationModeLinks.forEach((link) => {
+      const suffix = puzzleType ? `puzzle_type=${encodeURIComponent(puzzleType)}` : "";
+      link.href = link.dataset.creationMode === "manual"
+        ? `/admin/generate?mode=manual${suffix ? `&${suffix}` : ""}`
+        : `/admin/generate${suffix ? `?${suffix}` : ""}`;
+    });
+  }
+  if (creationForm) {
+    creationForm.dataset.creationDirty = "false";
+    restoreSharedCreationMetadata(creationForm);
+    creationForm.addEventListener("input", (event) => {
+      if (event.isTrusted) creationForm.dataset.creationDirty = "true";
+    });
+    creationForm.addEventListener("change", (event) => {
+      if (event.isTrusted) creationForm.dataset.creationDirty = "true";
+      updateCreationModeLinks();
+    });
+    creationForm.addEventListener("submit", () => { creationForm.dataset.creationDirty = "false"; });
+    creationModeLinks.forEach((link) => {
+      link.addEventListener("click", (event) => {
+        if (creationForm.dataset.creationDirty === "true" && !window.confirm("Switching creation mode will discard unsaved changes. Continue?")) {
+          event.preventDefault();
+          return;
+        }
+        preserveSharedCreationMetadata(creationForm);
+      });
+    });
+    updateCreationModeLinks();
+  }
 })();

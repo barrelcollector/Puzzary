@@ -61,9 +61,16 @@ def effective_permissions(user):
         return set(getattr(user, 'guest_permissions', set())) & CATALOG.keys()
     if not user or not user.is_active:
         return set()
-    grants = set().union(*(set(r.permissions or []) for r in user.roles)) if user.roles else set()
+    roles = list(user.roles or [])
+    for group in getattr(user, "account_groups", []) or []:
+        roles.extend(group.roles or [])
+    grants = set().union(*(set(role.permissions or []) for role in roles)) if roles else set()
     if not user.permissions_initialized:
         grants |= PRESETS['Admin'] if user.is_admin else LEGACY
+    for identity in getattr(user, "oidc_identities", []) or []:
+        grants |= set().union(*(set(grant.role.permissions or []) for grant in identity.managed_role_grants)) if identity.managed_role_grants else set()
+        for grant in identity.managed_group_grants:
+            grants |= set().union(*(set(role.permissions or []) for role in grant.group.roles)) if grant.group.roles else set()
     overrides = user.permission_overrides or {}
     grants |= {p for p, v in overrides.items() if v is True}
     grants -= {p for p, v in overrides.items() if v is False}
@@ -165,8 +172,19 @@ def lock_permissions(db):
 
 def protect_last_admin(db):
     db.flush()
-    if not any(ADMIN_CORE <= effective_permissions(u) for u in db.scalars(select(User).where(User.is_active==True))):
-        raise HTTPException(409,'Keep at least one active administrator with role, user and server management permissions')
+    for user in db.scalars(select(User).where(User.is_active==True)):
+        roles = list(user.roles or [])
+        for group in getattr(user, 'account_groups', []) or []:
+            roles.extend(group.roles or [])
+        permissions = set().union(*(set(role.permissions or []) for role in roles)) if roles else set()
+        if not user.permissions_initialized:
+            permissions |= PRESETS['Admin'] if user.is_admin else LEGACY
+        overrides = user.permission_overrides or {}
+        permissions |= {name for name, value in overrides.items() if value is True}
+        permissions -= {name for name, value in overrides.items() if value is False}
+        if ADMIN_CORE <= permissions:
+            return
+    raise HTTPException(409,'Keep at least one active administrator with manually granted role, user and server management permissions')
 
 
 def audit(db, actor, subject_type, subject_id, action, before, after):
@@ -274,6 +292,8 @@ def authorize_request(request, db, user, administrative=False):
     if path=='/admin':
         if not management_access(user): raise HTTPException(403,'Management access required')
         return
+    if path == '/admin/generate' and request.query_params.get('mode') == 'manual':
+        require(user,'puzzles.create'); return
     if path in ['/generate','/web/puzzles/generate','/admin/generate','/api/puzzles/generate','/api/puzzle-types']:
         require(user,'puzzles.generate'); return
     if path=='/admin/puzzles':

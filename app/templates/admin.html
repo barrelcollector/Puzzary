@@ -11,10 +11,9 @@
           <h1>Admin Dashboard</h1>
           <p class="muted">Review what changed, what needs cleanup, and where to jump next.</p>
         </div>
-        <span class="action-row">
-          <a class="button-link" href="/admin/generate">Generate</a>
-          <a class="ghost-button" href="/admin/puzzles/manual">Manual Puzzle</a>
-        </span>
+        {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<span class="action-row">
+          <a class="button-link" href="{{ '/admin/generate' if current_user.can('puzzles.generate') else '/admin/generate?mode=manual' }}">Create Puzzle</a>
+        </span>{% endif %}
       </section>
       <div class="metric-grid">
         <a class="metric-card" href="/admin/puzzles"><strong>{{ dashboard_review.counts.total_puzzles }}</strong><span>Total puzzles</span></a>
@@ -75,8 +74,7 @@
       <section class="panel">
         <h2>Quick Actions</h2>
         <div class="dashboard-actions">
-          <a href="/admin/generate"><strong>Generate Puzzle</strong><span>Use a module wizard and selected source.</span></a>
-          <a href="/admin/puzzles/manual"><strong>Create Manual Puzzle</strong><span>Save a draft, preview it, then publish.</span></a>
+          {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a href="{{ '/admin/generate' if current_user.can('puzzles.generate') else '/admin/generate?mode=manual' }}"><strong>Create Puzzle</strong><span>Generate normally or open advanced manual creation from one workflow.</span></a>{% endif %}
           <a href="/admin/dictionary"><strong>Add Dictionary Words</strong><span>Define words once and reuse them in banks.</span></a>
           <a href="/admin/word-banks"><strong>Manage Word Banks</strong><span>Build manual or tag-driven sources.</span></a>
           <a href="/admin/tags"><strong>Manage Tags</strong><span>Organize words, definitions, banks, and puzzles.</span></a>
@@ -447,14 +445,15 @@
 
     {% if section == "puzzle_edit" %}
       {% set is_edit = selected_puzzle is not none %}
+      {% set requested_puzzle_type = request.query_params.get("puzzle_type", "") %}
       {% set manual_meta = selected_puzzle.puzzle_metadata if is_edit and selected_puzzle.puzzle_metadata else {} %}
       {% set is_draft = (not is_edit) or manual_meta.get("draft") %}
       {% set publication_state = puzzle_publication_state(selected_puzzle) if is_edit else 'draft' %}
       <section class="puzzle-head">
         <div>
           <a class="ghost-link" href="{{ '/admin/puzzles' if is_edit else '/admin/generate' }}">{{ 'Back to Puzzles' if is_edit else 'Back to Generate' }}</a>
-          <h1>{{ "Edit Puzzle" if is_edit else "Advanced Puzzle Builder" }}</h1>
-          <p class="muted">{% if is_edit %}Adjust this puzzle, preview it, then publish when it feels right.{% else %}Use this advanced builder only when the regular Generate flow does not provide the control you need.{% endif %}</p>
+          <h1>{{ "Edit Puzzle" if is_edit else "Create Puzzle" }}</h1>
+          <p class="muted">{% if is_edit %}Adjust this puzzle, preview it, then publish when it feels right.{% else %}Use module-specific authoring controls or advanced raw payloads, then save a draft or publish through the same creation workflow.{% endif %}</p>
           {% if is_edit %}
             <span class="status-pill">{{ publication_state | capitalize }}</span>
             {% if publication_state == 'scheduled' %}<small>Publishes at {{ local_datetime_label(selected_puzzle.publish_at) }} ({{ puzzary_timezone }})</small>{% endif %}
@@ -473,6 +472,12 @@
           </span>
         {% endif %}
       </section>
+      {% if not is_edit %}
+        <nav class="creation-mode-switch narrow-panel" aria-label="Puzzle creation mode">
+          {% if current_user.can('puzzles.generate') %}<a class="ghost-button" href="/admin/generate{% if requested_puzzle_type %}?puzzle_type={{ requested_puzzle_type | urlencode }}{% endif %}" data-creation-mode-link data-creation-mode="generate">Generate</a>{% endif %}
+          <a class="button-link" href="/admin/generate?mode=manual{% if requested_puzzle_type %}&amp;puzzle_type={{ requested_puzzle_type | urlencode }}{% endif %}" aria-current="page" data-creation-mode-link data-creation-mode="manual">Advanced / Manual</a>
+        </nav>
+      {% endif %}
       {% if request.query_params.get("message") %}<p class="notice">{{ request.query_params.get("message") }}</p>{% endif %}
       {% if manual_form_error %}<p class="notice danger">{{ manual_form_error }}</p>{% endif %}
       <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
@@ -482,13 +487,14 @@
         method="post"
         action="{% if is_edit %}/admin/puzzles/{{ selected_puzzle.id }}/edit{% else %}/admin/puzzles/manual{% endif %}"
         data-manual-form
+        {% if not is_edit %}data-creation-form{% endif %}
       >
         <h2>Puzzle Details</h2>
         <label>
           Puzzle type
           <select name="puzzle_type" required data-manual-puzzle-type>
             {% for puzzle_type in puzzle_types %}
-              <option value="{{ puzzle_type.slug }}" {% if is_edit and selected_puzzle.puzzle_type == puzzle_type.slug %}selected{% endif %}>{{ puzzle_type.label }}</option>
+              <option value="{{ puzzle_type.slug }}" {% if (is_edit and selected_puzzle.puzzle_type == puzzle_type.slug) or (not is_edit and requested_puzzle_type == puzzle_type.slug) %}selected{% endif %}>{{ puzzle_type.label }}</option>
             {% endfor %}
           </select>
         </label>
@@ -574,19 +580,19 @@
     {% endif %}
 
     {% if section == "generate" %}
+      {% set requested_puzzle_type = request.query_params.get("puzzle_type", "") %}
       <section class="puzzle-head">
         <div>
-          <h1>Generate</h1>
-          <p class="muted">Create puzzles using the setup fields declared by each puzzle module.</p>
+          <h1>Create Puzzle</h1>
+          <p class="muted">Generate a puzzle using its module's guided setup, or switch to Advanced / Manual creation when you need direct authoring control.</p>
         </div>
       </section>
-      <details class="panel narrow-panel">
-        <summary><strong>Advanced manual creation</strong></summary>
-        <p class="muted">Most puzzles should be created with the guided Generate flow below. The advanced builder exposes module-specific manual fields and raw payloads for unusual or unsupported cases.</p>
-        <a class="ghost-button" href="/admin/puzzles/manual">Open Advanced Puzzle Builder</a>
-      </details>
+      <nav class="creation-mode-switch narrow-panel" aria-label="Puzzle creation mode">
+        <a class="button-link" href="/admin/generate{% if requested_puzzle_type %}?puzzle_type={{ requested_puzzle_type | urlencode }}{% endif %}" aria-current="page" data-creation-mode-link data-creation-mode="generate">Generate</a>
+        {% if current_user.can('puzzles.create') %}<a class="ghost-button" href="/admin/generate?mode=manual{% if requested_puzzle_type %}&amp;puzzle_type={{ requested_puzzle_type | urlencode }}{% endif %}" data-creation-mode-link data-creation-mode="manual">Advanced / Manual</a>{% endif %}
+      </nav>
       <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
-      <form class="panel narrow-panel generation-form generation-wizard" method="post" action="/admin/generate" data-generation-form data-generation-wizard>
+      <form class="panel narrow-panel generation-form generation-wizard" method="post" action="/admin/generate" data-generation-form data-generation-wizard data-creation-form data-manual-mode-url="/admin/generate?mode=manual">
         <div class="wizard-steps" aria-label="Generate puzzle steps">
           <span class="active" data-step-indicator="0">Type</span>
           <span data-step-indicator="1">Source</span>
@@ -602,10 +608,11 @@
             Puzzle type
             <select name="puzzle_type" data-puzzle-type>
               {% for puzzle_type in puzzle_types %}
-                <option value="{{ puzzle_type.slug }}">{{ puzzle_type.label }}</option>
+                <option value="{{ puzzle_type.slug }}" {% if requested_puzzle_type == puzzle_type.slug %}selected{% endif %}>{{ puzzle_type.label }}</option>
               {% endfor %}
             </select>
           </label>
+          <p class="notice is-hidden" data-creation-mode-note></p>
         </section>
 
         <section class="wizard-panel is-hidden" data-wizard-step>
@@ -1792,10 +1799,57 @@
                 <option value="jit" {% if provider.provisioning_mode == 'jit' %}selected{% endif %}>Automatically create Player accounts</option>
               </select>
             </label>
+            <fieldset>
+              <legend>JIT provisioning and admission</legend>
+              <label>Safe default role<select name="default_role_id">{% for role in oidc_safe_roles %}<option value="{{ role.id }}" {% if provider.default_role_id == role.id or (not provider.default_role_id and role.name == 'Player') %}selected{% endif %}>{{ role.name }}</option>{% endfor %}</select><small class="muted">Only roles no more powerful than Player are accepted.</small></label>
+              <label>Admission claim<input name="admission_claim" value="{{ provider.admission_claim }}" placeholder="groups"><small class="muted">Leave blank to allow every successfully authenticated linked/JIT identity.</small></label>
+              <label>Allowed exact values, one per line<textarea name="admission_values" rows="3">{{ provider.admission_values|join('\n') }}</textarea></label>
+              <label class="check-row"><input type="checkbox" name="sync_mappings_on_login" {% if provider.sync_mappings_on_login %}checked{% endif %}> Synchronize mapped access at login</label>
+              <label class="check-row"><input type="checkbox" name="sync_display_name_on_login" {% if provider.sync_display_name_on_login %}checked{% endif %}> Update display name from verified OIDC claims</label>
+              <label class="check-row"><input type="checkbox" name="sync_email_on_login" {% if provider.sync_email_on_login %}checked{% endif %}> Update email only when the provider marks it verified</label>
+            </fieldset>
+            <fieldset>
+              <legend>Identity lifecycle and session revocation</legend>
+              <p class="muted">Use the signed back-channel URL for normal OIDC logout. For immediate disable/reactivate synchronization, configure an authenticated lifecycle webhook in the identity provider.</p>
+              <label>Back-channel logout URL<input readonly value="{{ provider.backchannel_logout_url }}"></label>
+              <label>Lifecycle webhook URL<input readonly value="{{ provider.lifecycle_webhook_url }}"></label>
+              <label>New lifecycle webhook secret
+                <input type="password" name="lifecycle_webhook_secret" autocomplete="new-password" minlength="32" placeholder="Leave blank to keep the saved secret">
+                <small class="muted">A secret is saved: {{ 'Yes' if provider.has_lifecycle_webhook_secret else 'No' }}. It is encrypted and is never displayed again.</small>
+              </label>
+              {% if provider.has_lifecycle_webhook_secret %}<label class="check-row"><input type="checkbox" name="remove_lifecycle_webhook_secret"> Remove saved lifecycle secret</label>{% endif %}
+              <label class="check-row"><input type="checkbox" name="lifecycle_sync_enabled" {% if provider.lifecycle_sync_enabled %}checked{% endif %}> Enable authenticated lifecycle synchronization</label>
+              <label class="check-row"><input type="checkbox" name="lifecycle_disable_local_access" {% if provider.lifecycle_disable_local_access %}checked{% endif %}> Disable the entire linked Puzzary account when the external identity is disabled (recommended)</label>
+              <small class="muted">Clear the last option only when linked users must retain fresh local-password access. Existing sessions and tokens are still revoked.</small>
+              {% if provider.last_lifecycle_message %}<p class="muted">Last lifecycle result: {{ provider.last_lifecycle_status }}{% if provider.last_lifecycle_event_at %} at {{ provider.last_lifecycle_event_at }}{% endif %} — {{ provider.last_lifecycle_message }}</p>{% endif %}
+              {% if provider.recent_lifecycle_events %}
+              <details>
+                <summary>Recent lifecycle audit events</summary>
+                <div class="list compact">
+                  {% for event in provider.recent_lifecycle_events %}
+                  <div class="row"><span><strong>{{ event.action|replace('_', ' ')|title }}</strong><small>{{ event.status }}{% if event.user_id %} · Puzzary user {{ event.user_id }}{% endif %}</small><small>{{ event.message }}</small></span><small>{{ event.occurred_at }}</small></div>
+                  {% endfor %}
+                </div>
+              </details>
+              {% endif %}
+            </fieldset>
             <label class="check-row"><input type="checkbox" name="enabled" {% if provider.enabled %}checked{% endif %}> Enabled on the login page</label>
             {% if provider.last_test_message %}<p class="muted">{{ provider.last_test_message }}</p>{% endif %}
             <div class="action-row"><button type="submit">Save Provider</button></div>
           </form>
+          {% if current_user.can('roles.manage') %}
+          <details><summary>Claim-to-access mappings</summary>
+            <p class="muted">Exact, case-sensitive identifiers only. Missing claims preserve existing managed grants; a present claim that no longer contains the value removes only that mapping's grant.</p>
+            {% for mapping in provider.claim_mappings %}<details><summary><strong>{{ mapping.source_claim }} = {{ mapping.external_value }}</strong> &middot; {{ 'role ' ~ mapping.target_role_name if mapping.target_role_id else 'group ' ~ mapping.target_group_name }}{% if not mapping.enabled %} &middot; disabled{% endif %}</summary><form method="post" action="/admin/settings/oidc/{{ provider.id }}/mappings/{{ mapping.id }}"><label>Source claim<input name="source_claim" value="{{ mapping.source_claim }}" required></label><label>Exact external value<input name="external_value" value="{{ mapping.external_value }}" required></label><label>Target<select name="target">{% for role in oidc_roles %}<option value="role:{{ role.id }}" {% if mapping.target_role_id == role.id %}selected{% endif %}>Role: {{ role.name }}</option>{% endfor %}{% for group in oidc_account_groups %}<option value="group:{{ group.id }}" {% if mapping.target_group_id == group.id %}selected{% endif %}>Group: {{ group.name }}</option>{% endfor %}</select></label><label class="check-row"><input type="checkbox" name="enabled" {% if mapping.enabled %}checked{% endif %}> Enabled</label><label class="check-row"><input type="checkbox" name="privileged_approved" {% if mapping.privileged_approved %}checked{% endif %}> Explicitly approve high-privilege target</label><div class="action-row"><button>Save Mapping</button><button class="ghost-button" formaction="/admin/settings/oidc/{{ provider.id }}/mappings/{{ mapping.id }}/delete">Delete</button></div></form></details>{% else %}<p class="muted">No mappings configured.</p>{% endfor %}
+            <form method="post" action="/admin/settings/oidc/{{ provider.id }}/mappings">
+              <label>Source claim<input name="source_claim" placeholder="groups" required></label><label>Exact external value<input name="external_value" required></label>
+              <label>Target<select name="target" required><optgroup label="Roles">{% for role in oidc_roles %}<option value="role:{{ role.id }}">{{ role.name }}</option>{% endfor %}</optgroup><optgroup label="Access groups">{% for group in oidc_account_groups %}<option value="group:{{ group.id }}">{{ group.name }}</option>{% endfor %}</optgroup></select></label>
+              <label class="check-row"><input type="checkbox" name="enabled" checked> Enabled</label><label class="check-row"><input type="checkbox" name="privileged_approved"> Explicitly approve high-privilege target</label><button>Add Mapping</button>
+            </form>
+          </details>
+          {% endif %}
+          <details><summary>Preview claims without changing access</summary><form method="post" action="/admin/settings/oidc/{{ provider.id }}/preview"><label>Test claims JSON<textarea name="claims_json" rows="5" placeholder='{"groups":["puzzary-users"]}' required></textarea></label><button>Preview</button></form></details>
+          {% if provider.recent_access_decisions %}<details><summary>Recent admission and mapping decisions</summary><div class="list compact">{% for event in provider.recent_access_decisions %}<div class="row"><span><strong>{{ event.decision|title }}</strong><small>{{ event.reason }}{% if event.user_id %} · Puzzary user {{ event.user_id }}{% endif %}</small><small>Added {{ event.details.mapping_grants_added|default(0) }}, removed {{ event.details.mapping_grants_removed|default(0) }} managed grants</small></span><small>{{ event.created_at }}</small></div>{% endfor %}</div></details>{% endif %}
           <form method="post" action="/admin/settings/oidc/{{ provider.id }}/test">
             <button class="ghost-button" type="submit">Test Provider</button>
           </form>
@@ -1814,9 +1868,18 @@
             <label>Account provisioning
               <select name="provisioning_mode"><option value="link_only">Explicit linking (recommended)</option><option value="jit">Automatically create Player accounts</option></select>
             </label>
+            <fieldset><legend>JIT provisioning and admission</legend><label>Safe default role<select name="default_role_id">{% for role in oidc_safe_roles %}<option value="{{ role.id }}" {% if role.name == 'Player' %}selected{% endif %}>{{ role.name }}</option>{% endfor %}</select></label><label>Admission claim<input name="admission_claim" placeholder="groups"></label><label>Allowed exact values, one per line<textarea name="admission_values" rows="3"></textarea></label><label class="check-row"><input type="checkbox" name="sync_mappings_on_login" checked> Synchronize mapped access at login</label><label class="check-row"><input type="checkbox" name="sync_display_name_on_login"> Update display name at login</label><label class="check-row"><input type="checkbox" name="sync_email_on_login"> Update verified email at login</label></fieldset>
+            <fieldset>
+              <legend>Identity lifecycle synchronization (optional)</legend>
+              <p class="muted">After saving, Puzzary displays provider-specific back-channel logout and lifecycle webhook URLs.</p>
+              <label>Lifecycle webhook secret<input type="password" name="lifecycle_webhook_secret" autocomplete="new-password" minlength="32"></label>
+              <label class="check-row"><input type="checkbox" name="lifecycle_sync_enabled"> Enable authenticated lifecycle synchronization</label>
+              <label class="check-row"><input type="checkbox" name="lifecycle_disable_local_access" checked> Disable the entire linked Puzzary account when the external identity is disabled (recommended)</label>
+            </fieldset>
             <button type="submit">Save Provider</button>
           </form>
         </details>
+        {% if oidc_claim_preview %}<section class="panel"><h3>Claim preview</h3><p><strong>{{ 'Admitted' if oidc_claim_preview.admitted else 'Denied' }}</strong> — {{ oidc_claim_preview.admission_message }}</p><p>Roles: {{ oidc_claim_preview.matched_roles|map(attribute='name')|join(', ') or 'none' }}<br>Groups: {{ oidc_claim_preview.matched_groups|map(attribute='name')|join(', ') or 'none' }}<br>Mapped permissions: {{ oidc_claim_preview.effective_mapped_permissions|join(', ') or 'none' }}<br>Absent claims preserved: {{ oidc_claim_preview.absent_claims_preserved|join(', ') or 'none' }}</p></section>{% endif %}
       </section>
       {% endif %}
     {% endif %}
@@ -1826,7 +1889,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
-  <script src="/static/generation-form.js?v=13"></script>
+  <script src="/static/generation-form.js?v=14"></script>
   <script src="/static/publication-schedule.js?v=1"></script>
   {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
   <script src="/static/manual-builder.js?v=3"></script>
