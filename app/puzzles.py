@@ -60,6 +60,7 @@ class PuzzleType:
     progress_normalizer: Callable[[Any, dict], dict]
     progress_counter: Callable[[dict, dict], tuple[int, int]]
     description: str = ""
+    supports_generator: bool = True
     supports_print: bool = True
     supports_web_play: bool = True
     digital_only: bool = False
@@ -113,6 +114,8 @@ _PUZZLE_TYPES_LOADED = False
 
 def register_puzzle_type(puzzle_type: PuzzleType) -> PuzzleType:
     allowed_offline_fields = {"answers", "found_words"}
+    if not puzzle_type.supports_generator and puzzle_type.manual_builder is None:
+        raise ValueError("puzzle types must support generation, manual creation, or both")
     if puzzle_type.supports_offline:
         if not puzzle_type.supports_web_play:
             raise ValueError("offline puzzle types must support web play")

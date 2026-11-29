@@ -70,14 +70,32 @@ def child_check(scenario: str) -> None:
         } <= columns
         puzzle_columns = {column["name"] for column in inspect(engine).get_columns("puzzles")}
         assert {"completion_message", "publish_at", "auto_archive_at"} <= puzzle_columns
-        assert "dictionary_import_sources" in inspect(engine).get_table_names()
+        provider_columns = {column["name"] for column in inspect(engine).get_columns("oidc_providers")}
+        assert {
+            "lifecycle_sync_enabled", "lifecycle_webhook_secret_encrypted",
+            "lifecycle_disable_local_access", "last_lifecycle_event_at",
+            "last_lifecycle_status", "last_lifecycle_message",
+            "default_role_id", "admission_claim", "admission_values",
+            "sync_display_name_on_login", "sync_email_on_login", "sync_mappings_on_login",
+        } <= provider_columns
+        identity_columns = {column["name"] for column in inspect(engine).get_columns("oidc_identities")}
+        assert {
+            "lifecycle_active", "user_disabled_by_lifecycle",
+            "last_lifecycle_event_at", "last_lifecycle_event_hash",
+            "last_mapping_sync_at", "last_mapping_status", "last_mapping_message",
+        } <= identity_columns
+        assert {
+            "dictionary_import_sources", "oidc_lifecycle_events", "account_groups",
+            "account_group_user_links", "account_group_role_links", "oidc_claim_mappings",
+            "oidc_managed_role_grants", "oidc_managed_group_grants", "oidc_access_decisions",
+        } <= set(inspect(engine).get_table_names())
         with SessionLocal() as db:
             puzzle = db.scalar(select(Puzzle).where(Puzzle.id == f"{scenario}-puzzle"))
             assert puzzle is not None and puzzle.play_payload == {"answer": "preserve-me"}
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_public_registration"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_oidc_jit_mapping"
     command.check(alembic_config())
 
 

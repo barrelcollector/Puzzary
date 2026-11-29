@@ -1,0 +1,41 @@
+name: Full responsive visual matrix
+
+on:
+  schedule:
+    - cron: "17 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PUZZARY_VISUAL_OUTPUT: visual-artifacts/full
+
+jobs:
+  visual-matrix:
+    name: Full viewport and route matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and browser dependencies
+        run: |
+          python -m pip install --requirement requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Run full responsive visual matrix
+        run: python scripts/run_core_ci.py visual-full
+      - name: Upload screenshots, reports, and visual diffs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: responsive-visual-full
+          path: visual-artifacts/full
+          if-no-files-found: error
+          retention-days: 30

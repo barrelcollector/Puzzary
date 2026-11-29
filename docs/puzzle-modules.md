@@ -306,6 +306,15 @@ Use separate payloads for separate audiences:
 
 Interactive checks, hints, and reveals must use the module's server-side `collaboration` action handler. Normal checks may report completion, but must not return per-cell correctness or partial match counts. Explicit hint and reveal actions may return only the answer material the player requested. Public constraint violations may still be validated in the browser when they do not require the stored solution.
 
+For Group Solve, Puzzary adds trusted server context to the action before it
+calls the handler. `_actor` is the current participant ID, `participants` lists
+the active participant IDs, and `_can_moderate` is true only when the current
+account may administer that session. Use `_can_moderate` to authorize
+destructive shared actions such as clearing an entire board; never trust a
+browser-supplied target or change as proof of permission. Solo play actions do
+not include Group Solve moderation context, so handlers should treat a missing
+`_can_moderate` value as false.
+
 ## Templates
 
 Optional templates use the module slug:

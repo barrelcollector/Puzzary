@@ -14,6 +14,14 @@ Progress belongs to your account. Library cards distinguish puzzles that are
 not started, in progress, or complete. Resetting a puzzle removes your saved
 progress and attempts for that puzzle.
 
+On phones and other narrow screens, the play area is placed ahead of secondary
+details. Use **Details, Group Solve & series** when you need those controls;
+an active Group Solve remains open so its shared-play controls are never hidden.
+Use **Focus mode** for a compact, distraction-free play view. Focus mode keeps
+the puzzle, its controls, hints, and reset action available, and remembers the
+choice for that account in the current browser. It applies only on narrow
+screens, so the normal desktop layout is unchanged.
+
 ## Group Solve
 
 Open **Group Solve** from the navigation or a supported puzzle page to join by

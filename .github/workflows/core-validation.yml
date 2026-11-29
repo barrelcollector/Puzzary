@@ -73,6 +73,35 @@ jobs:
       - name: Run isolated plugin checks
         run: python scripts/run_core_ci.py plugins
 
+  visual-regressions:
+    name: Responsive visual smoke tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PUZZARY_VISUAL_OUTPUT: visual-artifacts/smoke
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and browser dependencies
+        run: |
+          python -m pip install --requirement requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Run responsive visual smoke tests
+        run: python scripts/run_core_ci.py visual-smoke
+      - name: Upload screenshots, reports, and visual diffs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: responsive-visual-smoke
+          path: visual-artifacts/smoke
+          if-no-files-found: error
+          retention-days: 14
+
   postgres-regressions:
     name: PostgreSQL regressions
     runs-on: ubuntu-24.04
@@ -145,6 +174,7 @@ jobs:
       - python-matrix
       - security-regressions
       - plugin-regressions
+      - visual-regressions
       - postgres-regressions
       - docker-build
       - python-security

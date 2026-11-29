@@ -57,5 +57,6 @@ features, automation, and extension development.
 
 - [Contributing](../CONTRIBUTING.md)
 - [Verification scripts](../scripts/README.md)
+- [Responsive visual regression testing](visual-regression-testing.md)
 - [Changelog](../CHANGELOG.md)
 - [Code of conduct](../CODE_OF_CONDUCT.md)

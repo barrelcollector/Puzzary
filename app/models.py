@@ -46,6 +46,20 @@ user_role_links = Table(
     Column('role_id', ForeignKey('permission_roles.id'), primary_key=True),
 )
 
+account_group_user_links = Table(
+    "account_group_user_links",
+    Base.metadata,
+    Column("group_id", ForeignKey("account_groups.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+)
+
+account_group_role_links = Table(
+    "account_group_role_links",
+    Base.metadata,
+    Column("group_id", ForeignKey("account_groups.id", ondelete="CASCADE"), primary_key=True),
+    Column("role_id", ForeignKey("permission_roles.id", ondelete="CASCADE"), primary_key=True),
+)
+
 
 class PermissionRole(Base):
     __tablename__ = 'permission_roles'
@@ -53,6 +67,17 @@ class PermissionRole(Base):
     name: Mapped[str] = mapped_column(String(80), unique=True)
     permissions: Mapped[list] = mapped_column(JSON, default=list)
     description: Mapped[str] = mapped_column(String(255), default='')
+
+
+class AccountGroup(Base):
+    """A local access group. Manual and OIDC-managed membership stay separate."""
+
+    __tablename__ = "account_groups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    description: Mapped[str] = mapped_column(String(255), default="")
+    roles: Mapped[list[PermissionRole]] = relationship(secondary=account_group_role_links)
+    users: Mapped[list[User]] = relationship(secondary=account_group_user_links, back_populates="account_groups")
 
 
 class PermissionAudit(Base):
@@ -98,6 +123,12 @@ class User(Base):
     permission_overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     appearance_theme: Mapped[str] = mapped_column(String(80), default="")
     roles: Mapped[list[PermissionRole]] = relationship(secondary=user_role_links)
+    account_groups: Mapped[list[AccountGroup]] = relationship(
+        secondary=account_group_user_links, back_populates="users"
+    )
+    oidc_identities: Mapped[list[OIDCIdentity]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
     def can(self, permission: str) -> bool:
         from app.permissions import effective_permissions
@@ -138,13 +169,31 @@ class OIDCProvider(Base):
     scopes: Mapped[str] = mapped_column(String(500), default="openid profile email")
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     provisioning_mode: Mapped[str] = mapped_column(String(24), default="link_only")
+    default_role_id: Mapped[int | None] = mapped_column(
+        ForeignKey("permission_roles.id", ondelete="SET NULL"), nullable=True
+    )
+    admission_claim: Mapped[str] = mapped_column(String(120), default="")
+    admission_values: Mapped[list] = mapped_column(JSON, default=list)
+    sync_display_name_on_login: Mapped[bool] = mapped_column(Boolean, default=False)
+    sync_email_on_login: Mapped[bool] = mapped_column(Boolean, default=False)
+    sync_mappings_on_login: Mapped[bool] = mapped_column(Boolean, default=True)
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_test_status: Mapped[str] = mapped_column(String(24), default="")
     last_test_message: Mapped[str] = mapped_column(String(300), default="")
+    lifecycle_sync_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    lifecycle_webhook_secret_encrypted: Mapped[str] = mapped_column(Text, default="")
+    lifecycle_disable_local_access: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_lifecycle_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_lifecycle_status: Mapped[str] = mapped_column(String(24), default="")
+    last_lifecycle_message: Mapped[str] = mapped_column(String(300), default="")
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    default_role: Mapped[PermissionRole | None] = relationship(foreign_keys=[default_role_id])
+    claim_mappings: Mapped[list[OIDCClaimMapping]] = relationship(
+        back_populates="provider", cascade="all, delete-orphan"
     )
 
 
@@ -164,7 +213,116 @@ class OIDCIdentity(Base):
     display_name: Mapped[str] = mapped_column(String(160), default="")
     claims: Mapped[dict] = mapped_column(JSON, default=dict)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lifecycle_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    user_disabled_by_lifecycle: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_lifecycle_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_lifecycle_event_hash: Mapped[str] = mapped_column(String(64), default="")
+    last_mapping_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_mapping_status: Mapped[str] = mapped_column(String(24), default="")
+    last_mapping_message: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    user: Mapped[User] = relationship(back_populates="oidc_identities")
+    managed_role_grants: Mapped[list[OIDCManagedRoleGrant]] = relationship(
+        back_populates="identity", cascade="all, delete-orphan"
+    )
+    managed_group_grants: Mapped[list[OIDCManagedGroupGrant]] = relationship(
+        back_populates="identity", cascade="all, delete-orphan"
+    )
+
+
+class OIDCClaimMapping(Base):
+    __tablename__ = "oidc_claim_mappings"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider_id", "source_claim", "external_value", "target_role_id", "target_group_id",
+            name="uq_oidc_claim_mapping_target",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True)
+    source_claim: Mapped[str] = mapped_column(String(120))
+    external_value: Mapped[str] = mapped_column(String(200))
+    target_role_id: Mapped[int | None] = mapped_column(
+        ForeignKey("permission_roles.id", ondelete="CASCADE"), nullable=True
+    )
+    target_group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("account_groups.id", ondelete="CASCADE"), nullable=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    privileged_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    provider: Mapped[OIDCProvider] = relationship(back_populates="claim_mappings")
+    target_role: Mapped[PermissionRole | None] = relationship(foreign_keys=[target_role_id])
+    target_group: Mapped[AccountGroup | None] = relationship(foreign_keys=[target_group_id])
+
+
+class OIDCManagedRoleGrant(Base):
+    __tablename__ = "oidc_managed_role_grants"
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_identities.id", ondelete="CASCADE"), primary_key=True
+    )
+    mapping_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_claim_mappings.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[int] = mapped_column(ForeignKey("permission_roles.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    identity: Mapped[OIDCIdentity] = relationship(back_populates="managed_role_grants")
+    mapping: Mapped[OIDCClaimMapping] = relationship()
+    role: Mapped[PermissionRole] = relationship()
+
+
+class OIDCManagedGroupGrant(Base):
+    __tablename__ = "oidc_managed_group_grants"
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_identities.id", ondelete="CASCADE"), primary_key=True
+    )
+    mapping_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_claim_mappings.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[int] = mapped_column(ForeignKey("account_groups.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    identity: Mapped[OIDCIdentity] = relationship(back_populates="managed_group_grants")
+    mapping: Mapped[OIDCClaimMapping] = relationship()
+    group: Mapped[AccountGroup] = relationship()
+
+
+class OIDCLifecycleEvent(Base):
+    __tablename__ = "oidc_lifecycle_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True)
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("oidc_identities.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    event_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    subject_hash: Mapped[str] = mapped_column(String(64), index=True)
+    action: Mapped[str] = mapped_column(String(32))
+    active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(24))
+    message: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OIDCAccessDecision(Base):
+    __tablename__ = "oidc_access_decisions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True)
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("oidc_identities.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    subject_hash: Mapped[str] = mapped_column(String(64), index=True)
+    decision: Mapped[str] = mapped_column(String(24), index=True)
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
 class OIDCAuthAttempt(Base):

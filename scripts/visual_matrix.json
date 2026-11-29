@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "pixel_threshold": 28,
+  "max_changed_ratio": 0.08,
+  "baseline_viewports": ["desktop-1366", "phone-390"],
+  "pending_devices": [
+    {
+      "name": "iphone-duo",
+      "reason": "No confirmed Apple device or CSS viewport is known by this name. Keep this requirement pending until the intended model is identified; do not substitute hardware pixels or guess a foldable profile."
+    }
+  ],
+  "viewports": [
+    {"name": "desktop-1920", "width": 1920, "height": 1080, "tier": "full"},
+    {"name": "desktop-1366", "width": 1366, "height": 768, "tier": "smoke"},
+    {"name": "laptop-1280", "width": 1280, "height": 800, "tier": "full"},
+    {"name": "laptop-1440", "width": 1440, "height": 900, "tier": "full"},
+    {"name": "traditional-1024", "width": 1024, "height": 768, "tier": "smoke"},
+    {"name": "traditional-1600", "width": 1600, "height": 1200, "tier": "full"},
+    {"name": "ultrawide-2560", "width": 2560, "height": 1080, "tier": "full"},
+    {"name": "ultrawide-3440", "width": 3440, "height": 1440, "tier": "full"},
+    {"name": "ultrawide-3840", "width": 3840, "height": 1600, "tier": "full"},
+    {"name": "tablet-768-portrait", "width": 768, "height": 1024, "tier": "smoke", "touch": true},
+    {"name": "tablet-820-portrait", "width": 820, "height": 1180, "tier": "full", "touch": true},
+    {"name": "tablet-1024-portrait", "width": 1024, "height": 1366, "tier": "full", "touch": true},
+    {"name": "phone-360", "width": 360, "height": 800, "tier": "full", "mobile": true, "touch": true},
+    {"name": "phone-390", "width": 390, "height": 844, "tier": "smoke", "mobile": true, "touch": true},
+    {"name": "phone-393", "width": 393, "height": 852, "tier": "full", "mobile": true, "touch": true},
+    {"name": "phone-430", "width": 430, "height": 932, "tier": "full", "mobile": true, "touch": true},
+    {"name": "phone-844-landscape", "width": 844, "height": 390, "tier": "smoke", "mobile": true, "touch": true},
+    {"name": "phone-932-landscape", "width": 932, "height": 430, "tier": "full", "mobile": true, "touch": true},
+    {"name": "phone-390-text-125", "width": 390, "height": 844, "tier": "full", "mobile": true, "touch": true, "text_scale": 1.25}
+  ],
+  "cases": [
+    {"name": "login", "path": "/login", "auth": false, "tier": "smoke", "baseline": true},
+    {"name": "library", "path": "/library", "auth": true, "tier": "smoke", "baseline": true},
+    {"name": "puzzle-play", "path": "/puzzles/{puzzle_id}", "auth": true, "tier": "smoke", "baseline": true},
+    {"name": "puzzle-play-minesweeper", "path": "/puzzles/{minesweeper_id}", "auth": true, "tier": "smoke"},
+    {"name": "puzzle-focus", "path": "/puzzles/{puzzle_id}", "auth": true, "tier": "smoke", "mobile_only": true, "action": "enable_focus"},
+    {"name": "group-lobby", "path": "/groups", "auth": true, "tier": "smoke", "baseline": true},
+    {"name": "offline", "path": "/offline", "auth": true, "tier": "smoke", "baseline": true},
+    {"name": "admin-generate", "path": "/admin/generate", "auth": true, "tier": "smoke", "baseline": true},
+    {"name": "account", "path": "/account", "auth": true, "tier": "full"},
+    {"name": "admin-dashboard", "path": "/admin", "auth": true, "tier": "full"},
+    {"name": "series", "path": "/admin/series/{series_id}", "auth": true, "tier": "full"},
+    {"name": "setup-review", "path": "/admin/setup?step=review", "auth": true, "tier": "full"},
+    {"name": "library-menu-open", "path": "/library", "auth": true, "tier": "smoke", "mobile_only": true, "action": "open_navigation"}
+  ]
+}

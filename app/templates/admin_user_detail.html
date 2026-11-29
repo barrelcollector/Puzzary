@@ -31,6 +31,10 @@
 <legend>Assigned Roles</legend>
 {% for role in roles %}<label class="check-row"><input type="checkbox" name="roles" value="{{ role.id }}" data-grants='{{ role.permissions|tojson }}' {% if role in managed_user.roles %}checked{% endif %}> {{ role.name }}</label>{% endfor %}
 </fieldset>
+<fieldset {% if not current_user.can('roles.manage') %}disabled{% endif %}>
+<legend>Manually Assigned Access Groups</legend>
+{% for group in account_groups %}<label class="check-row"><input type="checkbox" name="account_groups" value="{{ group.id }}" {% if group in managed_user.account_groups %}checked{% endif %}> {{ group.name }}{% if group.roles %} ({{ group.roles|map(attribute='name')|join(', ') }}){% endif %}</label>{% else %}<p class="muted">No local access groups are configured.</p>{% endfor %}
+</fieldset>
 <p data-preview-count aria-live="polite">{{ effective|length }} effective permissions</p>
 {% for section_name, items in permission_groups.items() %}
 <details {% if loop.first %}open{% endif %}>
@@ -60,7 +64,7 @@
 {% endfor %}
 {% if oidc_identities %}<h3>Linked single sign-on identities</h3>{% endif %}
 {% for item in oidc_identities %}
-<div class="user-security-row"><div><h3>{{ item.provider.display_name if item.provider else 'External identity' }}</h3><p class="muted">{{ item.identity.email or item.identity.display_name or 'Linked identity' }}</p></div>
+<div class="user-security-row"><div><h3>{{ item.provider.display_name if item.provider else 'External identity' }}</h3><p class="muted">{{ item.identity.email or item.identity.display_name or 'Linked identity' }} &middot; {{ 'Active' if item.identity.lifecycle_active else 'Disabled by identity provider' }}{% if item.identity.last_lifecycle_event_at %} &middot; Last lifecycle event {{ item.identity.last_lifecycle_event_at }}{% endif %}</p>{% if item.identity.managed_role_grants or item.identity.managed_group_grants %}<p class="muted">Managed access: {% for grant in item.identity.managed_role_grants %}role {{ grant.role.name }}{% if not loop.last or item.identity.managed_group_grants %}, {% endif %}{% endfor %}{% for grant in item.identity.managed_group_grants %}group {{ grant.group.name }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}{% if item.identity.last_mapping_message %}<p class="muted">Last mapping sync: {{ item.identity.last_mapping_message }}</p>{% endif %}</div>
 {% if can_edit_target and current_user.can('users.edit') %}<form method="post" action="/admin/users/{{ managed_user.id }}/oidc/{{ item.identity.id }}/unlink"><button class="ghost-button">Unlink and revoke sessions</button></form>{% endif %}</div>
 {% endfor %}
 </section>

@@ -274,7 +274,16 @@ class OIDCProviderWrite(BaseModel):
     client_secret: str = Field(..., min_length=1, max_length=2000)
     scopes: str = Field(default="openid profile email", max_length=500)
     provisioning_mode: str = "link_only"
+    default_role_id: int | None = None
+    admission_claim: str = ""
+    admission_values: list[str] = Field(default_factory=list, max_length=100)
+    sync_display_name_on_login: bool = False
+    sync_email_on_login: bool = False
+    sync_mappings_on_login: bool = True
     enabled: bool = False
+    lifecycle_sync_enabled: bool = False
+    lifecycle_webhook_secret: str = Field(default="", max_length=2000)
+    lifecycle_disable_local_access: bool = True
 
 
 class OIDCProviderPatch(BaseModel):
@@ -284,8 +293,45 @@ class OIDCProviderPatch(BaseModel):
     client_secret: str | None = Field(default=None, max_length=2000)
     scopes: str | None = Field(default=None, max_length=500)
     provisioning_mode: str | None = None
+    default_role_id: int | None = None
+    admission_claim: str | None = Field(default=None, max_length=120)
+    admission_values: list[str] | None = Field(default=None, max_length=100)
+    sync_display_name_on_login: bool | None = None
+    sync_email_on_login: bool | None = None
+    sync_mappings_on_login: bool | None = None
     enabled: bool | None = None
+    lifecycle_sync_enabled: bool | None = None
+    lifecycle_webhook_secret: str | None = Field(default=None, max_length=2000)
+    remove_lifecycle_webhook_secret: bool | None = None
+    lifecycle_disable_local_access: bool | None = None
+
+
+class OIDCLifecycleEventWrite(BaseModel):
+    event_id: str = Field(..., min_length=8, max_length=500)
+    issuer: str = Field(..., min_length=1, max_length=500)
+    subject: str = Field(..., min_length=1, max_length=500)
+    active: bool
+    occurred_at: datetime
 
 
 class OIDCLoginSettingsWrite(BaseModel):
     login_mode: str
+
+
+class OIDCClaimMappingWrite(BaseModel):
+    source_claim: str = Field(..., min_length=1, max_length=120)
+    external_value: str = Field(..., min_length=1, max_length=200)
+    target_role_id: int | None = None
+    target_group_id: int | None = None
+    enabled: bool = True
+    privileged_approved: bool = False
+
+
+class OIDCClaimsPreviewWrite(BaseModel):
+    claims: dict
+
+
+class AccountGroupWrite(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = Field(default="", max_length=255)
+    role_ids: list[int] = Field(default_factory=list, max_length=100)

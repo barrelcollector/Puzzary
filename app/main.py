@@ -71,8 +71,16 @@ from app.models import (
     PuzzleProgress,
     PublishedIssue,
     PuzzleTag,
+    PuzzleFeedToken,
+    PushSubscription,
+    AccountGroup,
     OIDCAuthAttempt,
+    OIDCAccessDecision,
+    OIDCClaimMapping,
     OIDCIdentity,
+    OIDCLifecycleEvent,
+    OIDCManagedGroupGrant,
+    OIDCManagedRoleGrant,
     OIDCProvider,
     PermissionRole,
     User,
@@ -117,7 +125,7 @@ from app.permissions import (
     can_view, can_discover, puzzle_is_unlisted, puzzle_is_published,
     puzzle_is_scheduled, puzzle_publication_state, require_owned, can_owned,
     audit, lock_permissions, protect_last_admin,
-    register_route_permission, PLAYER,
+    register_route_permission, utc_datetime, PLAYER, DANGEROUS, ADMIN_CORE, effective_permissions,
 )
 from app.schemas import (
     DictionaryDefinitionPatch,
@@ -146,7 +154,11 @@ from app.schemas import (
     PuzzlePrintPreview,
     PrintManifestRequest,
     PuzzleSummary,
+    AccountGroupWrite,
+    OIDCClaimMappingWrite,
+    OIDCClaimsPreviewWrite,
     OIDCLoginSettingsWrite,
+    OIDCLifecycleEventWrite,
     OIDCProviderPatch,
     OIDCProviderWrite,
     PublicRegistrationCreate,
@@ -158,6 +170,7 @@ from app.schemas import (
 )
 from app.oidc import (
     OIDCError,
+    claim_values,
     complete_authorization,
     decrypt_secret,
     encrypt_secret,
@@ -166,6 +179,7 @@ from app.oidc import (
     normalize_scopes,
     provider_metadata,
     provider_summary,
+    validate_backchannel_logout,
 )
 from app.version import __version__
 
@@ -225,8 +239,19 @@ for endpoint_name in (
     "api_delete_oidc_provider",
     "api_update_oidc_settings",
     "api_test_oidc_provider",
+    "api_create_oidc_mapping",
+    "api_update_oidc_mapping",
+    "api_delete_oidc_mapping",
+    "api_preview_oidc_claims",
+    "api_list_account_groups",
+    "api_create_account_group",
+    "api_update_account_group",
+    "api_delete_account_group",
 ):
-    register_route_permission(endpoint_name, "settings.manage")
+    register_route_permission(
+        endpoint_name,
+        "roles.manage" if endpoint_name.endswith("account_group") or endpoint_name.endswith("account_groups") else "settings.manage",
+    )
 from app.publishing import router as publishing_router
 app.include_router(publishing_router)
 from app.feeds import router as feeds_router
@@ -948,6 +973,14 @@ def oidc_callback_url(db: Session) -> str:
     return f"{app_base_url(db)}/auth/oidc/callback"
 
 
+def oidc_lifecycle_webhook_url(provider: OIDCProvider, db: Session) -> str:
+    return f"{app_base_url(db)}/api/oidc/providers/{provider.id}/lifecycle"
+
+
+def oidc_backchannel_logout_url(provider: OIDCProvider, db: Session) -> str:
+    return f"{app_base_url(db)}/auth/oidc/{provider.id}/backchannel-logout"
+
+
 def oidc_enabled_providers(db: Session) -> list[OIDCProvider]:
     return list(
         db.scalars(
@@ -965,7 +998,60 @@ def restore_local_login_if_no_oidc_provider(db: Session) -> None:
 
 
 def oidc_provider_payload(provider: OIDCProvider, db: Session) -> dict:
-    return provider_summary(provider, oidc_callback_url(db))
+    payload = provider_summary(
+        provider,
+        oidc_callback_url(db),
+        oidc_lifecycle_webhook_url(provider, db),
+        oidc_backchannel_logout_url(provider, db),
+    )
+    payload["recent_lifecycle_events"] = [
+        {
+            "id": event.id,
+            "user_id": event.user_id,
+            "action": event.action,
+            "active": event.active,
+            "occurred_at": event.occurred_at.isoformat(),
+            "status": event.status,
+            "message": event.message,
+            "received_at": event.created_at.isoformat(),
+        }
+        for event in db.scalars(
+            select(OIDCLifecycleEvent)
+            .where(OIDCLifecycleEvent.provider_id == provider.id)
+            .order_by(OIDCLifecycleEvent.id.desc())
+            .limit(10)
+        )
+    ]
+    payload["claim_mappings"] = [
+        {
+            "id": mapping.id,
+            "source_claim": mapping.source_claim,
+            "external_value": mapping.external_value,
+            "target_role_id": mapping.target_role_id,
+            "target_role_name": mapping.target_role.name if mapping.target_role else "",
+            "target_group_id": mapping.target_group_id,
+            "target_group_name": mapping.target_group.name if mapping.target_group else "",
+            "enabled": mapping.enabled,
+            "privileged_approved": mapping.privileged_approved,
+            "privileged": bool(oidc_mapping_permissions(mapping) & DANGEROUS),
+        }
+        for mapping in sorted(provider.claim_mappings, key=lambda item: (item.source_claim, item.external_value, item.id))
+    ]
+    payload["recent_access_decisions"] = [
+        {
+            "id": event.id,
+            "identity_id": event.identity_id,
+            "user_id": event.user_id,
+            "decision": event.decision,
+            "reason": event.reason,
+            "details": event.details,
+            "created_at": event.created_at.isoformat(),
+        }
+        for event in db.scalars(select(OIDCAccessDecision).where(
+            OIDCAccessDecision.provider_id == provider.id
+        ).order_by(OIDCAccessDecision.id.desc()).limit(20))
+    ]
+    return payload
 
 
 def validate_oidc_provider_values(
@@ -988,6 +1074,7 @@ def validate_oidc_provider_values(
 
 
 def update_oidc_provider(
+    db: Session,
     provider: OIDCProvider,
     *,
     display_name: str,
@@ -997,6 +1084,16 @@ def update_oidc_provider(
     scopes: str,
     provisioning_mode: str,
     enabled: bool,
+    default_role_id: int | None = None,
+    admission_claim: str = "",
+    admission_values=None,
+    sync_display_name_on_login: bool = False,
+    sync_email_on_login: bool = False,
+    sync_mappings_on_login: bool = True,
+    lifecycle_sync_enabled: bool | None = None,
+    lifecycle_webhook_secret: str | None = None,
+    remove_lifecycle_webhook_secret: bool = False,
+    lifecycle_disable_local_access: bool | None = None,
 ) -> None:
     name, issuer, client, clean_scopes, provisioning = validate_oidc_provider_values(
         display_name, issuer_url, client_id, scopes, provisioning_mode
@@ -1012,6 +1109,14 @@ def update_oidc_provider(
     provider.client_id = client
     provider.scopes = clean_scopes
     provider.provisioning_mode = provisioning
+    provider.default_role = safe_oidc_default_role(db, default_role_id) if provisioning == "jit" else None
+    provider.admission_claim = normalize_oidc_claim_name(admission_claim)
+    provider.admission_values = normalize_oidc_admission_values(admission_values) if provider.admission_claim else []
+    if provider.admission_claim and not provider.admission_values:
+        raise OIDCError("Admission restrictions require at least one allowed claim value.")
+    provider.sync_display_name_on_login = sync_display_name_on_login
+    provider.sync_email_on_login = sync_email_on_login
+    provider.sync_mappings_on_login = sync_mappings_on_login
     if client_secret:
         provider.client_secret_encrypted = encrypt_secret(client_secret, SESSION_SECRET)
     if not provider.client_secret_encrypted:
@@ -1023,6 +1128,92 @@ def update_oidc_provider(
     if enabled and not (provider.last_tested_at and provider.last_test_status == "ok"):
         raise OIDCError("Test this provider successfully before enabling it.")
     provider.enabled = enabled
+    if remove_lifecycle_webhook_secret:
+        provider.lifecycle_webhook_secret_encrypted = ""
+    if lifecycle_webhook_secret:
+        if len(lifecycle_webhook_secret) < 32:
+            raise OIDCError("The lifecycle webhook secret must contain at least 32 characters.")
+        provider.lifecycle_webhook_secret_encrypted = encrypt_secret(lifecycle_webhook_secret, SESSION_SECRET)
+    if lifecycle_disable_local_access is not None:
+        provider.lifecycle_disable_local_access = lifecycle_disable_local_access
+    if lifecycle_sync_enabled is not None:
+        if lifecycle_sync_enabled and not provider.lifecycle_webhook_secret_encrypted:
+            raise OIDCError("Save a lifecycle webhook secret before enabling lifecycle synchronization.")
+        provider.lifecycle_sync_enabled = lifecycle_sync_enabled
+
+
+def oidc_event_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def revoke_oidc_user_access(db: Session, user: User, *, revoke_credentials: bool) -> None:
+    user.session_version = (user.session_version or 1) + 1
+    if not revoke_credentials:
+        return
+    user.api_token_hash = None
+    user.api_token_prefix = ""
+    user.api_token_last_used_at = None
+    now = utcnow()
+    db.execute(
+        update(PuzzleFeedToken)
+        .where(PuzzleFeedToken.user_id == user.id, PuzzleFeedToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    db.execute(
+        update(PushSubscription)
+        .where(PushSubscription.user_id == user.id, PushSubscription.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+
+
+def reactivate_lifecycle_identity(db: Session, identity: OIDCIdentity, user: User) -> None:
+    was_user_disabled = identity.user_disabled_by_lifecycle
+    identity.lifecycle_active = True
+    identity.user_disabled_by_lifecycle = False
+    db.flush()
+    another_lifecycle_block = db.scalar(
+        select(OIDCIdentity.id).where(
+            OIDCIdentity.user_id == user.id,
+            OIDCIdentity.id != identity.id,
+            OIDCIdentity.lifecycle_active == False,  # noqa: E712
+            OIDCIdentity.user_disabled_by_lifecycle == True,  # noqa: E712
+        ).limit(1)
+    )
+    if was_user_disabled and another_lifecycle_block is None:
+        user.is_active = True
+
+
+def record_oidc_lifecycle_event(
+    db: Session,
+    provider: OIDCProvider,
+    *,
+    event_hash: str,
+    subject_hash: str,
+    action: str,
+    active: bool | None,
+    occurred_at: datetime,
+    status: str,
+    message: str,
+    identity: OIDCIdentity | None = None,
+    user: User | None = None,
+) -> OIDCLifecycleEvent:
+    event = OIDCLifecycleEvent(
+        provider_id=provider.id,
+        identity_id=identity.id if identity else None,
+        user_id=user.id if user else None,
+        event_hash=event_hash,
+        subject_hash=subject_hash,
+        action=action,
+        active=active,
+        occurred_at=occurred_at,
+        status=status,
+        message=message[:300],
+    )
+    db.add(event)
+    provider.last_lifecycle_event_at = utcnow()
+    provider.last_lifecycle_status = status
+    provider.last_lifecycle_message = message[:300]
+    return event
 
 
 def unique_oidc_display_name(db: Session, value: str) -> str:
@@ -1037,6 +1228,335 @@ def unique_oidc_display_name(db: Session, value: str) -> str:
         candidate = f"{base[:80 - len(suffix)]}{suffix}"
         number += 1
     return candidate
+
+
+OIDC_CLAIM_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
+
+
+def normalize_oidc_claim_name(value: str) -> str:
+    name = value.strip()
+    if name and not OIDC_CLAIM_NAME.fullmatch(name):
+        raise OIDCError("Claim names may contain only letters, numbers, dot, dash, underscore, colon, and slash.")
+    return name
+
+
+def normalize_oidc_admission_values(values) -> list[str]:
+    if isinstance(values, str):
+        values = values.replace("\r", "\n").split("\n")
+    clean: list[str] = []
+    for value in values or []:
+        item = str(value).strip()
+        if not item:
+            continue
+        if len(item) > 200 or len(clean) >= 100:
+            raise OIDCError("Admission values must contain at most 100 values of 200 characters each.")
+        if item not in clean:
+            clean.append(item)
+    return clean
+
+
+def safe_oidc_default_role(db: Session, role_id: int | None) -> PermissionRole:
+    role = db.get(PermissionRole, role_id) if role_id else db.scalar(
+        select(PermissionRole).where(PermissionRole.name == "Player")
+    )
+    if role is None:
+        initialize_permissions(db)
+        role = db.scalar(select(PermissionRole).where(PermissionRole.name == "Player"))
+    if role is None or not set(role.permissions or []) <= PLAYER:
+        raise OIDCError("The automatic-provisioning default role must not grant more access than Player.")
+    return role
+
+
+def oidc_admission_allowed(provider: OIDCProvider, claims: dict) -> tuple[bool, str]:
+    if not provider.admission_claim:
+        return True, "No admission restriction configured."
+    values = claim_values(claims, provider.admission_claim)
+    if values is None:
+        return False, f"Required admission claim {provider.admission_claim} is missing."
+    if not set(values) & set(provider.admission_values or []):
+        return False, "The external account is not a member of an allowed admission value."
+    return True, "Admission claim matched."
+
+
+def record_oidc_access_decision(
+    db: Session,
+    provider: OIDCProvider,
+    *,
+    issuer: str,
+    subject: str,
+    decision: str,
+    reason: str,
+    identity: OIDCIdentity | None = None,
+    user: User | None = None,
+    details: dict | None = None,
+) -> None:
+    db.add(OIDCAccessDecision(
+        provider_id=provider.id,
+        identity_id=identity.id if identity else None,
+        user_id=user.id if user else None,
+        subject_hash=hash_secret(f"{issuer}:{subject}"),
+        decision=decision[:24],
+        reason=reason[:300],
+        details=details or {},
+    ))
+
+
+def oidc_mapping_permissions(mapping: OIDCClaimMapping) -> set[str]:
+    if mapping.target_role is not None:
+        return set(mapping.target_role.permissions or [])
+    if mapping.target_group is not None:
+        return set().union(*(set(role.permissions or []) for role in mapping.target_group.roles)) if mapping.target_group.roles else set()
+    return set()
+
+
+def validate_oidc_mapping(mapping: OIDCClaimMapping) -> None:
+    mapping.source_claim = normalize_oidc_claim_name(mapping.source_claim)
+    mapping.external_value = mapping.external_value.strip()
+    if not mapping.source_claim or not mapping.external_value or len(mapping.external_value) > 200:
+        raise OIDCError("A mapping requires a claim name and exact external value.")
+    if (mapping.target_role_id is None) == (mapping.target_group_id is None):
+        raise OIDCError("A mapping must target exactly one local role or access group.")
+    if oidc_mapping_permissions(mapping) & DANGEROUS and not mapping.privileged_approved:
+        raise OIDCError("Mappings that grant high-privilege permissions require explicit approval.")
+
+
+def has_manual_break_glass_admin(db: Session) -> bool:
+    for user in db.scalars(select(User).where(User.is_active == True)):  # noqa: E712
+        roles = list(user.roles or [])
+        for group in user.account_groups or []:
+            roles.extend(group.roles or [])
+        permissions = set().union(*(set(role.permissions or []) for role in roles)) if roles else set()
+        permissions |= {name for name, allowed in (user.permission_overrides or {}).items() if allowed is True}
+        permissions -= {name for name, allowed in (user.permission_overrides or {}).items() if allowed is False}
+        if ADMIN_CORE <= permissions:
+            return True
+    return False
+
+
+def save_oidc_claim_mapping(
+    db: Session,
+    provider: OIDCProvider,
+    actor: User,
+    payload: OIDCClaimMappingWrite,
+    mapping: OIDCClaimMapping | None = None,
+) -> OIDCClaimMapping:
+    role = db.get(PermissionRole, payload.target_role_id) if payload.target_role_id else None
+    group = db.get(AccountGroup, payload.target_group_id) if payload.target_group_id else None
+    if payload.target_role_id and role is None:
+        raise OIDCError("The target role does not exist.")
+    if payload.target_group_id and group is None:
+        raise OIDCError("The target access group does not exist.")
+    mapping = mapping or OIDCClaimMapping(provider_id=provider.id, created_by_id=actor.id)
+    before = {
+        "source_claim": mapping.source_claim,
+        "external_value": mapping.external_value,
+        "target_role_id": mapping.target_role_id,
+        "target_group_id": mapping.target_group_id,
+        "enabled": mapping.enabled,
+    } if mapping.id else {}
+    mapping.source_claim = payload.source_claim
+    mapping.external_value = payload.external_value
+    mapping.target_role = role
+    mapping.target_group = group
+    mapping.target_role_id = role.id if role else None
+    mapping.target_group_id = group.id if group else None
+    mapping.enabled = payload.enabled
+    mapping.privileged_approved = payload.privileged_approved
+    validate_oidc_mapping(mapping)
+    if mapping.privileged_approved and not has_manual_break_glass_admin(db):
+        raise OIDCError("Keep a manually granted break-glass administrator before enabling privileged mappings.")
+    duplicate = db.scalar(
+        select(OIDCClaimMapping.id).where(
+            OIDCClaimMapping.provider_id == provider.id,
+            OIDCClaimMapping.source_claim == mapping.source_claim,
+            OIDCClaimMapping.external_value == mapping.external_value,
+            OIDCClaimMapping.target_role_id == mapping.target_role_id,
+            OIDCClaimMapping.target_group_id == mapping.target_group_id,
+            OIDCClaimMapping.id != (mapping.id or 0),
+        )
+    )
+    if duplicate is not None:
+        raise OIDCError("That exact claim mapping already exists.")
+    if mapping.id and before and (
+        not mapping.enabled
+        or before["source_claim"] != mapping.source_claim
+        or before["external_value"] != mapping.external_value
+        or before["target_role_id"] != mapping.target_role_id
+        or before["target_group_id"] != mapping.target_group_id
+    ):
+        # Configuration changes invalidate only this mapping's materialized
+        # grants. A future login may re-add them if the new mapping matches.
+        db.execute(delete(OIDCManagedRoleGrant).where(OIDCManagedRoleGrant.mapping_id == mapping.id))
+        db.execute(delete(OIDCManagedGroupGrant).where(OIDCManagedGroupGrant.mapping_id == mapping.id))
+    db.add(mapping)
+    db.flush()
+    after = {
+        "source_claim": mapping.source_claim,
+        "external_value": mapping.external_value,
+        "target_role_id": mapping.target_role_id,
+        "target_group_id": mapping.target_group_id,
+        "enabled": mapping.enabled,
+        "privileged_approved": mapping.privileged_approved,
+    }
+    audit(db, actor, "oidc_claim_mapping", mapping.id, "oidc.mapping.updated", before, after)
+    return mapping
+
+
+def oidc_mapping_target(value: str) -> tuple[int | None, int | None]:
+    try:
+        target_type, raw_id = value.split(":", 1)
+        target_id = int(raw_id)
+    except (ValueError, AttributeError) as error:
+        raise OIDCError("Choose one mapping target.") from error
+    if target_id < 1 or target_type not in {"role", "group"}:
+        raise OIDCError("Choose one mapping target.")
+    return (target_id, None) if target_type == "role" else (None, target_id)
+
+
+def account_group_payload(group: AccountGroup) -> dict:
+    return {
+        "id": group.id,
+        "name": group.name,
+        "description": group.description,
+        "roles": [{"id": role.id, "name": role.name} for role in sorted(group.roles, key=lambda item: item.name)],
+    }
+
+
+def validate_account_group_mapping_privilege(
+    db: Session, group: AccountGroup | None, roles: list[PermissionRole]
+) -> None:
+    if group is None or not (set().union(*(set(role.permissions or []) for role in roles)) & DANGEROUS):
+        return
+    mappings = list(db.scalars(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.target_group_id == group.id, OIDCClaimMapping.enabled == True  # noqa: E712
+    )))
+    if any(not mapping.privileged_approved for mapping in mappings):
+        raise HTTPException(409, "Approve every enabled mapping before this group can grant high-privilege access")
+    if mappings and not has_manual_break_glass_admin(db):
+        raise HTTPException(409, "Keep a manually granted break-glass administrator for privileged mappings")
+
+
+def validate_role_mapping_privilege(
+    db: Session, role: PermissionRole | None, permissions: set[str]
+) -> None:
+    if role is None or not (permissions & DANGEROUS):
+        return
+    direct = list(db.scalars(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.target_role_id == role.id, OIDCClaimMapping.enabled == True  # noqa: E712
+    )))
+    mapped_groups = list(db.scalars(select(AccountGroup).where(AccountGroup.roles.any(PermissionRole.id == role.id))))
+    group_ids = [group.id for group in mapped_groups]
+    indirect = list(db.scalars(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.target_group_id.in_(group_ids), OIDCClaimMapping.enabled == True  # noqa: E712
+    ))) if group_ids else []
+    mappings = direct + indirect
+    if any(not mapping.privileged_approved for mapping in mappings):
+        raise HTTPException(409, "Approve every enabled mapping before this role can grant high-privilege access")
+    if mappings and not has_manual_break_glass_admin(db):
+        raise HTTPException(409, "Keep a manually granted break-glass administrator for privileged mappings")
+
+
+def save_account_group_record(
+    db: Session, actor: User, payload: AccountGroupWrite, group: AccountGroup | None = None
+) -> AccountGroup:
+    name = payload.name.strip()
+    existing = db.scalar(select(AccountGroup).where(AccountGroup.name == name))
+    if existing is not None and existing is not group:
+        raise HTTPException(409, "Access group name already exists")
+    roles = list(db.scalars(select(PermissionRole).where(PermissionRole.id.in_(set(payload.role_ids)))))
+    if len(roles) != len(set(payload.role_ids)):
+        raise HTTPException(422, "Unknown role")
+    validate_account_group_mapping_privilege(db, group, roles)
+    before = account_group_payload(group) if group else {}
+    group = group or AccountGroup(name=name)
+    group.name = name
+    group.description = payload.description.strip()
+    group.roles = roles
+    db.add(group)
+    db.flush()
+    audit(db, actor, "account_group", group.id, "account_group.updated", before, account_group_payload(group))
+    return group
+
+
+def sync_oidc_mapping_grants(db: Session, identity: OIDCIdentity, provider: OIDCProvider, claims: dict) -> dict:
+    if not provider.sync_mappings_on_login:
+        identity.last_mapping_status = "disabled"
+        identity.last_mapping_message = "Login-time claim synchronization is disabled."
+        return {"added": 0, "removed": 0, "unchanged": 0, "skipped_claims": []}
+    db.flush()
+    existing_roles = {grant.mapping_id: grant for grant in identity.managed_role_grants}
+    existing_groups = {grant.mapping_id: grant for grant in identity.managed_group_grants}
+    added = removed = unchanged = 0
+    skipped: set[str] = set()
+    for mapping in provider.claim_mappings:
+        if not mapping.enabled:
+            continue
+        values = claim_values(claims, mapping.source_claim)
+        if values is None:
+            skipped.add(mapping.source_claim)
+            continue
+        matched = mapping.external_value in values
+        existing = existing_roles.get(mapping.id) or existing_groups.get(mapping.id)
+        if matched and existing is None:
+            if mapping.target_role_id is not None:
+                db.add(OIDCManagedRoleGrant(
+                    identity_id=identity.id, mapping_id=mapping.id, role_id=mapping.target_role_id
+                ))
+            else:
+                db.add(OIDCManagedGroupGrant(
+                    identity_id=identity.id, mapping_id=mapping.id, group_id=mapping.target_group_id
+                ))
+            added += 1
+        elif not matched and existing is not None:
+            db.delete(existing)
+            removed += 1
+        else:
+            unchanged += 1
+    identity.last_mapping_sync_at = utcnow()
+    identity.last_mapping_status = "ok"
+    identity.last_mapping_message = (
+        f"Applied login-only claim sync: {added} added, {removed} removed; "
+        f"{len(skipped)} absent claims preserved."
+    )[:300]
+    return {"added": added, "removed": removed, "unchanged": unchanged, "skipped_claims": sorted(skipped)}
+
+
+def oidc_claim_preview(provider: OIDCProvider, claims: dict) -> dict:
+    admitted, admission_message = oidc_admission_allowed(provider, claims)
+    matched_roles: list[dict] = []
+    matched_groups: list[dict] = []
+    absent_claims: set[str] = set()
+    permissions: set[str] = set()
+    for mapping in provider.claim_mappings:
+        if not mapping.enabled:
+            continue
+        values = claim_values(claims, mapping.source_claim)
+        if values is None:
+            absent_claims.add(mapping.source_claim)
+            continue
+        if mapping.external_value not in values:
+            continue
+        item = {
+            "mapping_id": mapping.id,
+            "claim": mapping.source_claim,
+            "external_value": mapping.external_value,
+            "privileged": bool(oidc_mapping_permissions(mapping) & DANGEROUS),
+        }
+        if mapping.target_role is not None:
+            matched_roles.append({**item, "id": mapping.target_role.id, "name": mapping.target_role.name})
+            permissions |= set(mapping.target_role.permissions or [])
+        elif mapping.target_group is not None:
+            matched_groups.append({**item, "id": mapping.target_group.id, "name": mapping.target_group.name})
+            for role in mapping.target_group.roles:
+                permissions |= set(role.permissions or [])
+    return {
+        "admitted": admitted,
+        "admission_message": admission_message,
+        "matched_roles": matched_roles,
+        "matched_groups": matched_groups,
+        "effective_mapped_permissions": sorted(permissions),
+        "absent_claims_preserved": sorted(absent_claims),
+    }
 
 
 def puzzle_url(puzzle_id: str, db: Session | None = None) -> str:
@@ -1644,10 +2164,11 @@ def dashboard_review_context(
         tag for tag in tags
         if usage[tag.id]["total"] == 0
     ]
-    auto_archive_soon = [
-        puzzle for puzzle in puzzles
-        if puzzle.archived_at is None and puzzle.auto_archive_at is not None and now <= puzzle.auto_archive_at <= soon_cutoff
-    ]
+    auto_archive_soon = []
+    for puzzle in puzzles:
+        auto_archive_at = utc_datetime(puzzle.auto_archive_at)
+        if puzzle.archived_at is None and auto_archive_at is not None and now <= auto_archive_at <= soon_cutoff:
+            auto_archive_soon.append(puzzle)
     return {
         "counts": {
             "total_puzzles": len(puzzles),
@@ -2222,6 +2743,15 @@ def serialize_puzzle_type_contract(puzzle_type, enabled: bool = True) -> dict:
         "label": puzzle_type.label,
         "description": puzzle_type.description,
         "enabled": enabled,
+        "supports_generator": puzzle_type.supports_generator,
+        "creation_modes": [
+            mode
+            for mode, supported in (
+                ("generate", puzzle_type.supports_generator),
+                ("manual", puzzle_type.manual_builder is not None),
+            )
+            if supported
+        ],
         "supports_print": puzzle_type.supports_print,
         "supports_web_play": puzzle_type.supports_web_play,
         "supports_group_solve": puzzle_type.collaboration is not None,
@@ -4323,6 +4853,181 @@ def oidc_test_start(provider_id: int, request: Request, db: Session = Depends(ge
     return RedirectResponse(url=url, status_code=303)
 
 
+@app.post("/api/oidc/providers/{provider_id}/lifecycle")
+def oidc_lifecycle_webhook(
+    provider_id: int,
+    payload: OIDCLifecycleEventWrite,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None or not provider.lifecycle_sync_enabled:
+        raise HTTPException(404, "Lifecycle endpoint not found")
+    authorization = request.headers.get("authorization", "")
+    supplied_secret = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+    try:
+        saved_secret = decrypt_secret(provider.lifecycle_webhook_secret_encrypted, SESSION_SECRET)
+    except OIDCError as error:
+        provider.last_lifecycle_status = "error"
+        provider.last_lifecycle_message = "The saved lifecycle secret could not be decrypted."
+        db.commit()
+        raise HTTPException(503, "Lifecycle endpoint is not configured correctly") from error
+    if not supplied_secret or not saved_secret or not secrets.compare_digest(supplied_secret, saved_secret):
+        raise HTTPException(401, "Invalid lifecycle webhook credentials")
+
+    try:
+        issuer = normalize_issuer(payload.issuer)
+    except OIDCError as error:
+        raise HTTPException(400, str(error)) from error
+    if not secrets.compare_digest(issuer, provider.issuer_url):
+        raise HTTPException(400, "Lifecycle event issuer does not match this provider")
+    occurred_at = oidc_event_time(payload.occurred_at)
+    now = utcnow()
+    if occurred_at > now + timedelta(minutes=5) or occurred_at < now - timedelta(days=7):
+        raise HTTPException(400, "Lifecycle event timestamp is outside the accepted delivery window")
+    event_hash = hash_secret(f"lifecycle:{provider.id}:{payload.event_id}")
+    subject_hash = hash_secret(f"{issuer}:{payload.subject}")
+    if db.scalar(select(OIDCLifecycleEvent.id).where(OIDCLifecycleEvent.event_hash == event_hash)) is not None:
+        return {"status": "duplicate", "processed": False}
+
+    identity = db.scalar(
+        select(OIDCIdentity).where(
+            OIDCIdentity.provider_id == provider.id,
+            OIDCIdentity.issuer == issuer,
+            OIDCIdentity.subject == payload.subject,
+        ).with_for_update()
+    )
+    user = db.get(User, identity.user_id) if identity is not None else None
+    if identity is None or user is None:
+        record_oidc_lifecycle_event(
+            db,
+            provider,
+            event_hash=event_hash,
+            subject_hash=subject_hash,
+            action="activate" if payload.active else "deactivate",
+            active=payload.active,
+            occurred_at=occurred_at,
+            status="unmatched",
+            message="Authenticated lifecycle event did not match a linked identity.",
+            identity=identity,
+            user=user,
+        )
+        db.commit()
+        return {"status": "unmatched", "processed": False}
+
+    last_event_at = oidc_event_time(identity.last_lifecycle_event_at) if identity.last_lifecycle_event_at else None
+    if last_event_at is not None and occurred_at <= last_event_at:
+        record_oidc_lifecycle_event(
+            db,
+            provider,
+            event_hash=event_hash,
+            subject_hash=subject_hash,
+            action="activate" if payload.active else "deactivate",
+            active=payload.active,
+            occurred_at=occurred_at,
+            status="ignored",
+            message="Out-of-order lifecycle event was ignored.",
+            identity=identity,
+            user=user,
+        )
+        db.commit()
+        return {"status": "ignored", "processed": False}
+
+    identity.last_lifecycle_event_at = occurred_at
+    identity.last_lifecycle_event_hash = event_hash
+    if payload.active:
+        reactivate_lifecycle_identity(db, identity, user)
+        message = "External identity reactivated; a fresh sign-in is required."
+    else:
+        identity.lifecycle_active = False
+        if provider.lifecycle_disable_local_access:
+            another_lifecycle_disable = db.scalar(
+                select(OIDCIdentity.id).where(
+                    OIDCIdentity.user_id == user.id,
+                    OIDCIdentity.id != identity.id,
+                    OIDCIdentity.user_disabled_by_lifecycle == True,  # noqa: E712
+                ).limit(1)
+            )
+            if user.is_active or another_lifecycle_disable is not None:
+                identity.user_disabled_by_lifecycle = True
+            user.is_active = False
+        revoke_oidc_user_access(db, user, revoke_credentials=True)
+        message = "External identity deactivated; sessions and user credentials were revoked."
+    record_oidc_lifecycle_event(
+        db,
+        provider,
+        event_hash=event_hash,
+        subject_hash=subject_hash,
+        action="activate" if payload.active else "deactivate",
+        active=payload.active,
+        occurred_at=occurred_at,
+        status="processed",
+        message=message,
+        identity=identity,
+        user=user,
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return {"status": "duplicate", "processed": False}
+    return {"status": "processed", "processed": True}
+
+
+@app.post("/auth/oidc/{provider_id}/backchannel-logout")
+def oidc_backchannel_logout(
+    provider_id: int,
+    logout_token: str = Form(""),
+    db: Session = Depends(get_db),
+) -> Response:
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None or not logout_token:
+        raise HTTPException(400, "Invalid back-channel logout request")
+    try:
+        logout = validate_backchannel_logout(provider, logout_token)
+    except OIDCError as error:
+        raise HTTPException(400, str(error)) from error
+    occurred_at = datetime.fromtimestamp(logout.issued_at, timezone.utc)
+    now = utcnow()
+    if occurred_at > now + timedelta(minutes=5) or occurred_at < now - timedelta(days=1):
+        raise HTTPException(400, "Back-channel logout token is outside the accepted delivery window")
+    event_hash = hash_secret(f"backchannel:{provider.id}:{logout.event_id}")
+    if db.scalar(select(OIDCLifecycleEvent.id).where(OIDCLifecycleEvent.event_hash == event_hash)) is not None:
+        return Response(status_code=200)
+    identity = db.scalar(
+        select(OIDCIdentity).where(
+            OIDCIdentity.provider_id == provider.id,
+            OIDCIdentity.issuer == logout.issuer,
+            OIDCIdentity.subject == logout.subject,
+        )
+    )
+    user = db.get(User, identity.user_id) if identity is not None else None
+    if user is not None:
+        revoke_oidc_user_access(db, user, revoke_credentials=False)
+    record_oidc_lifecycle_event(
+        db,
+        provider,
+        event_hash=event_hash,
+        subject_hash=hash_secret(f"{logout.issuer}:{logout.subject}"),
+        action="backchannel_logout",
+        active=None,
+        occurred_at=occurred_at,
+        status="processed" if user is not None else "unmatched",
+        message=(
+            "Signed back-channel logout revoked linked browser sessions."
+            if user is not None
+            else "Signed back-channel logout did not match a linked identity."
+        ),
+        identity=identity,
+        user=user,
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+    return Response(status_code=200)
+
+
 @app.get("/auth/oidc/callback")
 def oidc_callback(
     request: Request,
@@ -4417,17 +5122,31 @@ def oidc_callback(
         db.commit()
         return RedirectResponse(url="/account?message=Single%20sign-on%20identity%20linked.", status_code=303)
 
+    try:
+        admitted, admission_message = oidc_admission_allowed(provider, result.claims)
+    except OIDCError as claim_error:
+        return oidc_failure_redirect("login", str(claim_error))
+    if not admitted:
+        record_oidc_access_decision(
+            db, provider, issuer=result.issuer, subject=result.subject,
+            decision="denied", reason=admission_message, identity=identity,
+            user=db.get(User, identity.user_id) if identity else None,
+            details={"admission_claim": provider.admission_claim},
+        )
+        db.commit()
+        return oidc_failure_redirect("login", admission_message)
+
+    provisioned = False
     if identity is None:
         if provider.provisioning_mode != "jit":
             return oidc_failure_redirect(
                 "login",
                 "This identity is not linked to a Puzzary account. Sign in locally and link it from Account settings.",
             )
-        from app.models import PermissionRole
-        role = db.scalar(select(PermissionRole).where(PermissionRole.name == "Player"))
-        if role is None:
-            initialize_permissions(db)
-            role = db.scalar(select(PermissionRole).where(PermissionRole.name == "Player"))
+        try:
+            role = safe_oidc_default_role(db, provider.default_role_id)
+        except OIDCError as role_error:
+            return oidc_failure_redirect("login", str(role_error))
         verified_email = normalized_email(result.email) if result.email_verified else None
         if verified_email and db.scalar(select(User.id).where(
             (User.email == verified_email) | (User.email_normalized == verified_email)
@@ -4460,16 +5179,76 @@ def oidc_callback(
             last_login_at=utcnow(),
         )
         db.add(identity)
+        db.flush()
         audit(db, user, "user", user.id, "oidc.provisioned", {}, {"provider_id": provider.id})
+        provisioned = True
     user = db.get(User, identity.user_id)
+    if user is not None and not identity.lifecycle_active:
+        # A completed signed authorization confirms the IdP permits a fresh
+        # login again. Old sessions and credentials remain revoked.
+        reactivate_lifecycle_identity(db, identity, user)
+        provider.last_lifecycle_event_at = utcnow()
+        provider.last_lifecycle_status = "confirmed_active"
+        provider.last_lifecycle_message = "A fresh signed login confirmed that the external identity is active."
     if user is None or not user.is_active:
         return oidc_failure_redirect("login", "That Puzzary account is disabled or unavailable.")
     identity.email = result.email if result.email_verified else identity.email
     identity.display_name = result.display_name
     identity.claims = result.claims
     identity.last_login_at = utcnow()
+    if provider.sync_display_name_on_login:
+        candidate = re.sub(r"\s+", " ", result.display_name).strip()[:80]
+        if candidate and db.scalar(select(User.id).where(
+            User.id != user.id,
+            (User.display_name == candidate) | (User.display_name_normalized == normalized_identity(candidate)),
+        )) is None:
+            user.display_name = candidate
+            user.display_name_normalized = normalized_identity(candidate)
+    if provider.sync_email_on_login and result.email_verified and result.email:
+        candidate_email = normalized_email(result.email)
+        if db.scalar(select(User.id).where(
+            User.id != user.id,
+            (User.email == candidate_email) | (User.email_normalized == candidate_email),
+        )) is None:
+            user.email = candidate_email
+            user.email_normalized = candidate_email
+            user.email_verified_at = utcnow()
+    try:
+        mapping_result = sync_oidc_mapping_grants(db, identity, provider, result.claims)
+    except OIDCError as claim_error:
+        db.rollback()
+        return oidc_failure_redirect("login", str(claim_error))
+    audit(db, user, "oidc_identity", identity.id, "oidc.mapping.synced", {}, {
+        "provider_id": provider.id,
+        "added": mapping_result["added"],
+        "removed": mapping_result["removed"],
+        "absent_claims_preserved": mapping_result["skipped_claims"],
+    })
+    record_oidc_access_decision(
+        db, provider, issuer=result.issuer, subject=result.subject,
+        decision="allowed", reason=admission_message, identity=identity, user=user,
+        details={
+            "provisioned": provisioned,
+            "mapping_grants_added": mapping_result["added"],
+            "mapping_grants_removed": mapping_result["removed"],
+            "absent_claims_preserved": mapping_result["skipped_claims"],
+        },
+    )
     user.last_login_at = utcnow()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two first-login callbacks may race. The issuer/subject uniqueness
+        # constraint chooses one account; the other callback reuses it.
+        db.rollback()
+        if not provisioned:
+            return oidc_failure_redirect("login", "The account could not be updated safely. Try again.")
+        identity = db.scalar(select(OIDCIdentity).where(
+            OIDCIdentity.issuer == result.issuer, OIDCIdentity.subject == result.subject
+        ))
+        user = db.get(User, identity.user_id) if identity else None
+        if identity is None or user is None or not user.is_active:
+            return oidc_failure_redirect("login", "The account could not be provisioned safely. Try again.")
     request.session.clear()
     request.session["user_id"] = user.id
     request.session["session_version"] = user.session_version or 1
@@ -4895,7 +5674,7 @@ def setup_step_submit(
                     existing = OIDCProvider(created_by_id=user.id)
                     db.add(existing)
                 update_oidc_provider(
-                    existing,
+                    db, existing,
                     display_name=provider_display_name,
                     issuer_url=issuer,
                     client_id=provider_client_id,
@@ -4903,6 +5682,12 @@ def setup_step_submit(
                     scopes=provider_scopes,
                     provisioning_mode=provider_provisioning_mode,
                     enabled=False,
+                    default_role_id=existing.default_role_id,
+                    admission_claim=existing.admission_claim or "",
+                    admission_values=existing.admission_values or [],
+                    sync_display_name_on_login=bool(existing.sync_display_name_on_login),
+                    sync_email_on_login=bool(existing.sync_email_on_login),
+                    sync_mappings_on_login=(existing.sync_mappings_on_login is not False),
                 )
                 db.flush()
                 audit(db, user, "oidc_provider", existing.id, "setup.oidc_draft_saved", {}, {
@@ -5469,6 +6254,13 @@ def admin_context(
                 "warnings": transport_warnings,
             },
         },
+        "oidc_roles": db.scalars(select(PermissionRole).order_by(PermissionRole.name)).all(),
+        "oidc_safe_roles": [
+            role for role in db.scalars(select(PermissionRole).order_by(PermissionRole.name))
+            if set(role.permissions or []) <= PLAYER
+        ],
+        "oidc_account_groups": db.scalars(select(AccountGroup).order_by(AccountGroup.name)).all(),
+        "oidc_claim_preview": request.session.pop("oidc_claim_preview", None),
         "puzzles": puzzles,
         "live_puzzles": [puzzle for puzzle in puzzles if puzzle.archived_at is None],
         "archived_puzzles": [puzzle for puzzle in puzzles if puzzle.archived_at is not None],
@@ -5726,7 +6518,11 @@ def admin_archive_series(series_id: str, request: Request, restore: bool = Form(
 
 @app.get("/admin/puzzles/manual", response_class=HTMLResponse)
 def admin_manual_puzzle_page(request: Request, db: Session = Depends(get_db)):
-    return render_admin(request, db, "puzzle_edit")
+    params = {"mode": "manual"}
+    requested_type = request.query_params.get("puzzle_type", "").strip()
+    if requested_type:
+        params["puzzle_type"] = requested_type
+    return RedirectResponse(url=f"/admin/generate?{urlencode(params)}", status_code=303)
 
 
 @app.get("/admin/puzzles/{puzzle_id}/edit", response_class=HTMLResponse)
@@ -5739,6 +6535,20 @@ def admin_edit_puzzle_page(puzzle_id: str, request: Request, db: Session = Depen
 
 @app.get("/admin/generate", response_class=HTMLResponse)
 def admin_generate_page(request: Request, db: Session = Depends(get_db)):
+    requested_type = request.query_params.get("puzzle_type", "").strip()
+    requested_config = get_puzzle_type(requested_type) if requested_type else None
+    if request.query_params.get("mode") == "manual":
+        return render_admin(request, db, "puzzle_edit")
+    if (
+        requested_config is not None
+        and is_puzzle_type_enabled(db, requested_type)
+        and not requested_config.supports_generator
+        and requested_config.manual_builder is not None
+    ):
+        return RedirectResponse(
+            url=f"/admin/generate?{urlencode({'mode': 'manual', 'puzzle_type': requested_type})}",
+            status_code=303,
+        )
     return render_admin(request, db, "generate")
 
 
@@ -6373,6 +7183,15 @@ def admin_create_oidc_provider(
     client_secret: str = Form(""),
     scopes: str = Form("openid profile email"),
     provisioning_mode: str = Form("link_only"),
+    default_role_id: int | None = Form(None),
+    admission_claim: str = Form(""),
+    admission_values: str = Form(""),
+    sync_display_name_on_login: str = Form(""),
+    sync_email_on_login: str = Form(""),
+    sync_mappings_on_login: str = Form("on"),
+    lifecycle_sync_enabled: str = Form(""),
+    lifecycle_webhook_secret: str = Form(""),
+    lifecycle_disable_local_access: str = Form("on"),
     db: Session = Depends(get_db),
 ):
     user = require_admin_user(request, db)
@@ -6382,14 +7201,23 @@ def admin_create_oidc_provider(
     provider = OIDCProvider(created_by_id=user.id)
     try:
         update_oidc_provider(
-            provider,
+            db, provider,
             display_name=display_name,
             issuer_url=issuer_url,
             client_id=client_id,
             client_secret=client_secret,
             scopes=scopes,
             provisioning_mode=provisioning_mode,
+            default_role_id=default_role_id,
+            admission_claim=admission_claim,
+            admission_values=admission_values,
+            sync_display_name_on_login=sync_display_name_on_login == "on",
+            sync_email_on_login=sync_email_on_login == "on",
+            sync_mappings_on_login=sync_mappings_on_login == "on",
             enabled=False,
+            lifecycle_sync_enabled=lifecycle_sync_enabled == "on",
+            lifecycle_webhook_secret=lifecycle_webhook_secret or None,
+            lifecycle_disable_local_access=lifecycle_disable_local_access == "on",
         )
         duplicate = db.scalar(select(OIDCProvider.id).where(OIDCProvider.issuer_url == provider.issuer_url))
         if duplicate is not None:
@@ -6413,7 +7241,17 @@ def admin_update_oidc_provider(
     client_secret: str = Form(""),
     scopes: str = Form("openid profile email"),
     provisioning_mode: str = Form("link_only"),
+    default_role_id: int | None = Form(None),
+    admission_claim: str = Form(""),
+    admission_values: str = Form(""),
+    sync_display_name_on_login: str = Form(""),
+    sync_email_on_login: str = Form(""),
+    sync_mappings_on_login: str = Form(""),
     enabled: str = Form(""),
+    lifecycle_sync_enabled: str = Form(""),
+    lifecycle_webhook_secret: str = Form(""),
+    remove_lifecycle_webhook_secret: str = Form(""),
+    lifecycle_disable_local_access: str = Form(""),
     db: Session = Depends(get_db),
 ):
     user = require_admin_user(request, db)
@@ -6426,14 +7264,24 @@ def admin_update_oidc_provider(
     before = oidc_provider_payload(provider, db)
     try:
         update_oidc_provider(
-            provider,
+            db, provider,
             display_name=display_name,
             issuer_url=issuer_url,
             client_id=client_id,
             client_secret=client_secret or None,
             scopes=scopes,
             provisioning_mode=provisioning_mode,
+            default_role_id=default_role_id,
+            admission_claim=admission_claim,
+            admission_values=admission_values,
+            sync_display_name_on_login=sync_display_name_on_login == "on",
+            sync_email_on_login=sync_email_on_login == "on",
+            sync_mappings_on_login=sync_mappings_on_login == "on",
             enabled=enabled == "on",
+            lifecycle_sync_enabled=lifecycle_sync_enabled == "on",
+            lifecycle_webhook_secret=lifecycle_webhook_secret or None,
+            remove_lifecycle_webhook_secret=remove_lifecycle_webhook_secret == "on",
+            lifecycle_disable_local_access=lifecycle_disable_local_access == "on",
         )
         duplicate = db.scalar(
             select(OIDCProvider.id).where(
@@ -6474,6 +7322,123 @@ def admin_delete_oidc_provider(provider_id: int, request: Request, db: Session =
     restore_local_login_if_no_oidc_provider(db)
     db.commit()
     return RedirectResponse(url="/admin/settings?message=Single%20sign-on%20provider%20deleted.", status_code=303)
+
+
+@app.post("/admin/settings/oidc/{provider_id}/mappings")
+def admin_create_oidc_mapping(
+    provider_id: int,
+    request: Request,
+    source_claim: str = Form(""),
+    external_value: str = Form(""),
+    target: str = Form(""),
+    enabled: str = Form("on"),
+    privileged_approved: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None:
+        raise HTTPException(404, "OIDC provider not found")
+    try:
+        target_role_id, target_group_id = oidc_mapping_target(target)
+        save_oidc_claim_mapping(db, provider, actor, OIDCClaimMappingWrite(
+            source_claim=source_claim,
+            external_value=external_value,
+            target_role_id=target_role_id,
+            target_group_id=target_group_id,
+            enabled=enabled == "on",
+            privileged_approved=privileged_approved == "on",
+        ))
+        db.commit()
+    except (OIDCError, ValueError) as error:
+        db.rollback()
+        return RedirectResponse(url=f"/admin/settings?error={quote(str(error))}", status_code=303)
+    return RedirectResponse(url="/admin/settings?message=Claim%20mapping%20saved.", status_code=303)
+
+
+@app.post("/admin/settings/oidc/{provider_id}/mappings/{mapping_id}/delete")
+def admin_delete_oidc_mapping(
+    provider_id: int, mapping_id: int, request: Request, db: Session = Depends(get_db)
+):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    mapping = db.scalar(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.id == mapping_id, OIDCClaimMapping.provider_id == provider_id
+    ))
+    if mapping is None:
+        raise HTTPException(404, "Claim mapping not found")
+    before = {"source_claim": mapping.source_claim, "external_value": mapping.external_value,
+              "target_role_id": mapping.target_role_id, "target_group_id": mapping.target_group_id}
+    audit(db, actor, "oidc_claim_mapping", mapping.id, "oidc.mapping.deleted", before, {})
+    db.delete(mapping)
+    db.commit()
+    return RedirectResponse(url="/admin/settings?message=Claim%20mapping%20deleted.", status_code=303)
+
+
+@app.post("/admin/settings/oidc/{provider_id}/mappings/{mapping_id}")
+def admin_update_oidc_mapping(
+    provider_id: int,
+    mapping_id: int,
+    request: Request,
+    source_claim: str = Form(""),
+    external_value: str = Form(""),
+    target: str = Form(""),
+    enabled: str = Form(""),
+    privileged_approved: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    mapping = db.scalar(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.id == mapping_id, OIDCClaimMapping.provider_id == provider_id
+    ))
+    if provider is None or mapping is None:
+        raise HTTPException(404, "Claim mapping not found")
+    try:
+        target_role_id, target_group_id = oidc_mapping_target(target)
+        save_oidc_claim_mapping(db, provider, actor, OIDCClaimMappingWrite(
+            source_claim=source_claim, external_value=external_value,
+            target_role_id=target_role_id, target_group_id=target_group_id,
+            enabled=enabled == "on", privileged_approved=privileged_approved == "on",
+        ), mapping)
+        db.commit()
+    except (OIDCError, ValueError) as error:
+        db.rollback()
+        return RedirectResponse(url=f"/admin/settings?error={quote(str(error))}", status_code=303)
+    return RedirectResponse(url="/admin/settings?message=Claim%20mapping%20updated.", status_code=303)
+
+
+@app.post("/admin/settings/oidc/{provider_id}/preview")
+async def admin_preview_oidc_claims(provider_id: int, request: Request, db: Session = Depends(get_db)):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    require_permission(actor, "settings.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None:
+        raise HTTPException(404, "OIDC provider not found")
+    form = await request.form()
+    try:
+        claims = json.loads(str(form.get("claims_json", "{}")))
+        if not isinstance(claims, dict):
+            raise ValueError("Claims must be a JSON object")
+        preview = oidc_claim_preview(provider, claims)
+    except (ValueError, json.JSONDecodeError, OIDCError) as error:
+        return RedirectResponse(url=f"/admin/settings?error={quote(str(error))}", status_code=303)
+    # Preview input is intentionally not persisted or written to the audit log.
+    request.session["oidc_claim_preview"] = preview
+    return RedirectResponse(url="/admin/settings?message=Claim%20preview%20complete.", status_code=303)
 
 
 @app.post("/admin/users")
@@ -6558,6 +7523,11 @@ def admin_update_user(
     if user.is_active != requested_active:
         user.session_version = (user.session_version or 1) + 1
     user.is_active = requested_active
+    if is_active is not None and not requested_active:
+        # A deliberate Puzzary-side disable must never be undone later by an
+        # external reactivation event.
+        for linked_identity in db.scalars(select(OIDCIdentity).where(OIDCIdentity.user_id == user.id)):
+            linked_identity.user_disabled_by_lifecycle = False
     protect_last_admin(db)
     audit(db, admin, 'user', user.id, 'user.updated', before, {'display_name':user.display_name, 'email':user.email, 'active':user.is_active, 'roles':[r.id for r in user.roles]})
     db.commit()
@@ -8232,14 +9202,23 @@ def api_create_oidc_provider(
     provider = OIDCProvider(created_by_id=user.id)
     try:
         update_oidc_provider(
-            provider,
+            db, provider,
             display_name=payload.display_name,
             issuer_url=payload.issuer_url,
             client_id=payload.client_id,
             client_secret=payload.client_secret,
             scopes=payload.scopes,
             provisioning_mode=payload.provisioning_mode,
+            default_role_id=payload.default_role_id,
+            admission_claim=payload.admission_claim,
+            admission_values=payload.admission_values,
+            sync_display_name_on_login=payload.sync_display_name_on_login,
+            sync_email_on_login=payload.sync_email_on_login,
+            sync_mappings_on_login=payload.sync_mappings_on_login,
             enabled=payload.enabled,
+            lifecycle_sync_enabled=payload.lifecycle_sync_enabled,
+            lifecycle_webhook_secret=payload.lifecycle_webhook_secret or None,
+            lifecycle_disable_local_access=payload.lifecycle_disable_local_access,
         )
         if db.scalar(select(OIDCProvider.id).where(OIDCProvider.issuer_url == provider.issuer_url)) is not None:
             raise OIDCError("A provider with that issuer already exists.")
@@ -8269,14 +9248,28 @@ def api_update_oidc_provider(
     before = oidc_provider_payload(provider, db)
     try:
         update_oidc_provider(
-            provider,
+            db, provider,
             display_name=values.get("display_name", provider.display_name),
             issuer_url=values.get("issuer_url", provider.issuer_url),
             client_id=values.get("client_id", provider.client_id),
             client_secret=values.get("client_secret") or None,
             scopes=values.get("scopes", provider.scopes),
             provisioning_mode=values.get("provisioning_mode", provider.provisioning_mode),
+            default_role_id=values.get("default_role_id", provider.default_role_id),
+            admission_claim=values.get("admission_claim", provider.admission_claim),
+            admission_values=values.get("admission_values", provider.admission_values),
+            sync_display_name_on_login=values.get(
+                "sync_display_name_on_login", provider.sync_display_name_on_login
+            ),
+            sync_email_on_login=values.get("sync_email_on_login", provider.sync_email_on_login),
+            sync_mappings_on_login=values.get("sync_mappings_on_login", provider.sync_mappings_on_login),
             enabled=values.get("enabled", provider.enabled),
+            lifecycle_sync_enabled=values.get("lifecycle_sync_enabled", provider.lifecycle_sync_enabled),
+            lifecycle_webhook_secret=values.get("lifecycle_webhook_secret") or None,
+            remove_lifecycle_webhook_secret=values.get("remove_lifecycle_webhook_secret", False),
+            lifecycle_disable_local_access=values.get(
+                "lifecycle_disable_local_access", provider.lifecycle_disable_local_access
+            ),
         )
         duplicate = db.scalar(
             select(OIDCProvider.id).where(
@@ -8310,6 +9303,142 @@ def api_delete_oidc_provider(provider_id: int, request: Request, db: Session = D
     audit(db, user, "oidc_provider", provider.id, "oidc.deleted", oidc_provider_payload(provider, db), {})
     db.delete(provider)
     restore_local_login_if_no_oidc_provider(db)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/api/admin/oidc/providers/{provider_id}/mappings", status_code=201)
+def api_create_oidc_mapping(
+    provider_id: int, payload: OIDCClaimMappingWrite, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None:
+        raise HTTPException(404, "OIDC provider not found")
+    try:
+        mapping = save_oidc_claim_mapping(db, provider, actor, payload)
+        db.commit()
+    except OIDCError as error:
+        db.rollback()
+        raise HTTPException(400, str(error)) from error
+    return next(item for item in oidc_provider_payload(provider, db)["claim_mappings"] if item["id"] == mapping.id)
+
+
+@app.delete("/api/admin/oidc/providers/{provider_id}/mappings/{mapping_id}", status_code=204)
+def api_delete_oidc_mapping(
+    provider_id: int, mapping_id: int, request: Request, db: Session = Depends(get_db)
+) -> Response:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    mapping = db.scalar(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.id == mapping_id, OIDCClaimMapping.provider_id == provider_id
+    ))
+    if mapping is None:
+        raise HTTPException(404, "Claim mapping not found")
+    audit(db, actor, "oidc_claim_mapping", mapping.id, "oidc.mapping.deleted", {
+        "source_claim": mapping.source_claim, "external_value": mapping.external_value,
+        "target_role_id": mapping.target_role_id, "target_group_id": mapping.target_group_id,
+    }, {})
+    db.delete(mapping)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.put("/api/admin/oidc/providers/{provider_id}/mappings/{mapping_id}")
+def api_update_oidc_mapping(
+    provider_id: int,
+    mapping_id: int,
+    payload: OIDCClaimMappingWrite,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "settings.manage")
+    require_permission(actor, "roles.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    mapping = db.scalar(select(OIDCClaimMapping).where(
+        OIDCClaimMapping.id == mapping_id, OIDCClaimMapping.provider_id == provider_id
+    ))
+    if provider is None or mapping is None:
+        raise HTTPException(404, "Claim mapping not found")
+    try:
+        save_oidc_claim_mapping(db, provider, actor, payload, mapping)
+        db.commit()
+    except OIDCError as error:
+        db.rollback()
+        raise HTTPException(400, str(error)) from error
+    return next(item for item in oidc_provider_payload(provider, db)["claim_mappings"] if item["id"] == mapping.id)
+
+
+@app.post("/api/admin/oidc/providers/{provider_id}/preview")
+def api_preview_oidc_claims(
+    provider_id: int, payload: OIDCClaimsPreviewWrite, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "settings.manage")
+    provider = db.get(OIDCProvider, provider_id)
+    if provider is None:
+        raise HTTPException(404, "OIDC provider not found")
+    try:
+        return oidc_claim_preview(provider, payload.claims)
+    except OIDCError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/api/admin/access-groups")
+def api_list_account_groups(request: Request, db: Session = Depends(get_db)) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "roles.manage")
+    return {"groups": [account_group_payload(group) for group in db.scalars(
+        select(AccountGroup).order_by(AccountGroup.name)
+    )]}
+
+
+@app.post("/api/admin/access-groups", status_code=201)
+def api_create_account_group(
+    payload: AccountGroupWrite, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "roles.manage")
+    group = save_account_group_record(db, actor, payload)
+    db.commit()
+    return account_group_payload(group)
+
+
+@app.put("/api/admin/access-groups/{group_id}")
+def api_update_account_group(
+    group_id: int, payload: AccountGroupWrite, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "roles.manage")
+    group = db.get(AccountGroup, group_id)
+    if group is None:
+        raise HTTPException(404, "Access group not found")
+    save_account_group_record(db, actor, payload, group)
+    protect_last_admin(db)
+    db.commit()
+    return account_group_payload(group)
+
+
+@app.delete("/api/admin/access-groups/{group_id}", status_code=204)
+def api_delete_account_group(
+    group_id: int, request: Request, db: Session = Depends(get_db)
+) -> Response:
+    actor = require_admin_api(request, db)
+    require_permission(actor, "roles.manage")
+    group = db.get(AccountGroup, group_id)
+    if group is None:
+        raise HTTPException(404, "Access group not found")
+    if group.users or db.scalar(select(OIDCClaimMapping.id).where(
+        OIDCClaimMapping.target_group_id == group.id
+    )) is not None:
+        raise HTTPException(409, "Remove manual memberships and OIDC mappings before deleting this group")
+    before = account_group_payload(group)
+    audit(db, actor, "account_group", group.id, "account_group.deleted", before, {})
+    db.delete(group)
     db.commit()
     return Response(status_code=204)
 
@@ -8997,6 +10126,8 @@ def create_puzzle_record(
         raise HTTPException(status_code=400, detail="Unsupported puzzle type")
     if not is_puzzle_type_enabled(db, payload.puzzle_type):
         raise HTTPException(status_code=400, detail="This puzzle type is disabled")
+    if not puzzle_type.supports_generator:
+        raise HTTPException(status_code=400, detail="This puzzle type supports manual creation only")
     generation_options = validate_generation_options(puzzle_type, payload.generation_options)
 
     needs_word_bank = "word_bank" in puzzle_type.source_requirements
@@ -9642,10 +10773,11 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     if play_script and not play_script.startswith("/"):
         play_script = f"/static/{play_script}"
     assets = [
-        "/static/styles.css?v=56",
+        "/static/styles.css?v=57",
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=2",
         "/static/puzzle-actions.js?v=4",
+        "/static/puzzle-focus.js?v=1",
         "/static/offline-puzzles.js?v=2",
         "/static/brand/puzzary-mark.svg?v=1",
     ]
