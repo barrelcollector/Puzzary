@@ -55,6 +55,7 @@
   overlay.className = 'group-presence-layer'; overlay.setAttribute('aria-hidden','true');
   document.body.append(overlay);
   const cursorNodes = new Map();
+  const POINTER_SURFACE_KEY = '@puzzary-surface';
   const rootStyle = getComputedStyle(document.documentElement);
   const colors = Array.from({length:6},(_,index) => rootStyle.getPropertyValue(`--player-${index+1}`).trim())
     .map((color,index) => color || ['#197667','#b33d56','#256ca6','#7951a8','#986013','#167e8c'][index]);
@@ -66,6 +67,22 @@
   const liveMembers = new Map(), memberReceived = new Map();
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let presenceSocket, reconnectDelay = 1000, lastSent = '', sentAt = 0, frameAt = 0;
+  let observedPointerSurface = null;
+  const pointerResizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => repositionPresence());
+  function pointerSurface() {
+    let value = null;
+    try { value = adapter?.pointerSurface?.() || null; } catch (_) { return null; }
+    const element = value instanceof Element ? value : value?.element;
+    const clip = value?.clip instanceof Element ? value.clip : null;
+    return element instanceof Element && board.contains(element) && (!clip || board.contains(clip)) ? {element,clip} : null;
+  }
+  function observePointerSurface() {
+    const surface = pointerSurface()?.element || null;
+    if (surface === observedPointerSurface) return;
+    if (observedPointerSurface) pointerResizeObserver?.unobserve(observedPointerSurface);
+    observedPointerSurface = surface;
+    if (surface) pointerResizeObserver?.observe(surface);
+  }
   function receivePresence(members, replace = false) {
     if (replace) { liveMembers.clear(); memberReceived.clear(); }
     for (const member of members) { liveMembers.set(member.user_id,member); memberReceived.set(member.user_id,performance.now()); }
@@ -96,10 +113,16 @@
       }
       setText(nodes.label,member.name); setText(nodes.name,member.name);
       const point = value.pointer;
-      nodes.cursor.hidden = !point;
-      if (point) {
-        const anchor = cells.get(point.key)?.getBoundingClientRect() || bounds;
+      const surface = point?.key === POINTER_SURFACE_KEY ? pointerSurface() : null;
+      const anchor = point?.key === POINTER_SURFACE_KEY
+        ? surface?.element.getBoundingClientRect()
+        : point ? (cells.get(point.key)?.getBoundingClientRect() || bounds) : null;
+      nodes.cursor.hidden = !anchor;
+      if (anchor) {
         const x = anchor.left + point.x * anchor.width, y = anchor.top + point.y * anchor.height;
+        const clip = surface?.clip?.getBoundingClientRect();
+        const clipped = clip && (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom);
+        nodes.cursor.hidden = !!clipped;
         if (!nodes.position || nodes.cursor.dataset.visible !== 'true' || reducedMotion.matches) {
           nodes.position = {x,y}; nodes.cursor.style.transform = `translate(${x}px,${y}px)`;
         }
@@ -136,9 +159,18 @@
     presenceReceived = received;
   }
   window.addEventListener('resize',repositionPresence);
+  document.addEventListener('fullscreenchange',repositionPresence);
   document.addEventListener('scroll',repositionPresence,true);
   board.addEventListener('pointermove',event => {
     if (event.pointerType === 'touch') return;
+    const surface = pointerSurface();
+    if (surface) {
+      const rect = surface.element.getBoundingClientRect();
+      const inside = rect.width > 0 && rect.height > 0 && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      pointer = inside ? {key:POINTER_SURFACE_KEY,x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))} : null;
+      pointerAt = performance.now();
+      return;
+    }
     const cell = event.target.closest('[data-key]');
     const rect = (cell || board).getBoundingClientRect();
     pointer = {key:cell?.dataset.key || '',x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))};
@@ -394,7 +426,7 @@
     });
   }
   window.PuzzaryGroup = {
-    register(value) { adapter = value; renderedState = ''; if (snapshot) show(snapshot); flushState(); },
+    register(value) { adapter = value; pointer = null; observePointerSurface(); renderedState = ''; if (snapshot) show(snapshot); flushState(); },
     action(kind,target='') { return send(kind,target); },
     color(userId) { return playerColor(userId); },
     save() {

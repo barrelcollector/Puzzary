@@ -315,6 +315,15 @@ browser-supplied target or change as proof of permission. Solo play actions do
 not include Group Solve moderation context, so handlers should treat a missing
 `_can_moderate` value as false.
 
+The browser adapter passed to `window.PuzzaryGroup.register(...)` may provide a
+`pointerSurface()` function for artwork or canvas puzzles. Return the artwork
+element, or `{element, clip}` when a scroll viewport should hide remote pointers
+outside its visible bounds. Core sends normalized artwork-relative coordinates
+and maps them through each participant's local element geometry, keeping remote
+pointers aligned across independent zoom, scrolling, resizing, fullscreen, and
+pixel-density differences. Grid modules can omit this hook and keep the standard
+cell-relative pointer behavior.
+
 ## Templates
 
 Optional templates use the module slug:
