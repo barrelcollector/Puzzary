@@ -40,7 +40,7 @@ for excluded in (
     assert excluded in dockerignore, excluded
 
 expected = {
-    "color", "cross_equations", "crossword", "maze", "minesweeper", "nonogram",
+    "color", "cross_equations", "crossword", "jigsaw", "maze", "minesweeper", "nonogram",
     "spell_it", "sudoku", "takuzu", "word_pyramid", "word_search",
 }
 bundled = {
