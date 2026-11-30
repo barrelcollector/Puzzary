@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PUZZLE_SLUGS = {
-    "color", "cross_equations", "crossword", "maze", "minesweeper", "nonogram",
+    "color", "cross_equations", "crossword", "jigsaw", "maze", "minesweeper", "nonogram",
     "spell_it", "sudoku", "takuzu", "word_pyramid", "word_search",
 }
 
@@ -27,7 +27,7 @@ for directory in (
     assert not directory.exists() or not any(directory.rglob("*")), directory
 
 for filename in (
-    "color.js", "color-editor.js", "cross-equations.js", "crossword.js", "maze.js", "minesweeper.js",
+    "color.js", "color-editor.js", "cross-equations.js", "crossword.js", "jigsaw.js", "jigsaw-editor.js", "maze.js", "minesweeper.js",
     "nonogram.js", "nonogram-editor.js", "spell-it.js", "spell-it-editor.js",
     "sudoku.js", "takuzu.js", "takuzu-editor.js", "word-pyramid.js", "word-search.js",
 ):

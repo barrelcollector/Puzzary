@@ -77,6 +77,9 @@ try:
         def attribution_change(kind, item):
             solution = item.solution_payload
             if kind == 'color': return {solution['region_ids'][0]:'#FF0000'}, 'patch', ''
+            if kind == 'jigsaw':
+                piece, slot = next(iter(solution['placements'].items()))
+                return {piece:slot}, 'patch', ''
             if kind == 'word_search': return {}, 'hint', ''
             if kind == 'maze': return {'path':json.dumps(solution['path'][:2],separators=(',',':'))}, 'patch', ''
             if kind == 'minesweeper': return {}, 'reveal_cell', next(iter(solution['counts']))
@@ -300,6 +303,23 @@ try:
         with SessionLocal() as db:
             assert db.query(PuzzleProgress).filter_by(puzzle_id='all-color').count() == 0
         print('Color shares fills and completion, preserves local tools, rejects stale overwrite and participant reset, reconnects, and fits mobile.')
+
+        endpoint = open_group('jigsaw')
+        jigsaw_placements = generated['jigsaw'].solution_payload['placements']
+        first_piece, first_slot = next(iter(jigsaw_placements.items()))
+        a.locator(f'[data-piece="{first_piece}"]').click()
+        a.locator(f'[data-slot="{first_slot}"]').click()
+        b.wait_for_function('''([piece,slot]) => {
+          const target=document.querySelector(`[data-slot="${slot}"]`);
+          return target?.querySelector(`[data-piece="${piece}"]`) && target.classList.contains('group-owned');
+        }''', arg=[first_piece,first_slot])
+        assert 'QA Host' in b.locator(f'[data-slot="{first_slot}"]').get_attribute('aria-description')
+        act(endpoint, player, {first_piece:'s99-99'}, status=422)
+        act(endpoint, player, kind='reset', status=422)
+        assert b.locator('[data-jigsaw-reset]').is_disabled()
+        act(endpoint, host, kind='reset')
+        b.wait_for_function('piece => document.querySelector(`.jigsaw-tray [data-piece="${piece}"]`)', arg=first_piece)
+        print('Jigsaw shares snapped placements, attribution and host-only reset while rejecting invalid positions.')
 
         endpoint = open_group('maze')
         route = generated['maze'].solution_payload['path']
