@@ -1,7 +1,7 @@
 {
   "schema": "puzzary.plugin.catalog.v1",
   "repository": "https://github.com/barrelcollector/puzzary-official-plugins",
-  "release": "plugins-v0.1.11",
+  "release": "plugins-v0.1.12",
   "plugins": [
     {
       "slug": "color",
@@ -35,9 +35,9 @@
     {
       "slug": "jigsaw",
       "name": "Jigsaw",
-      "version": "0.1.0",
-      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.11/puzzary-jigsaw-0.1.0.zip",
-      "sha256": "974f4782239b6d63c85264e50ac08dca6f97f26a2eddb79485fdac5bff7f123f"
+      "version": "0.1.1",
+      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.12/puzzary-jigsaw-0.1.1.zip",
+      "sha256": "e33e85252a1d5a4c568bc3378c55c5c41da86bef9cd609fb6901b590627baad8"
     },
     {
       "slug": "maze",
