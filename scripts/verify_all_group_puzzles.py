@@ -307,6 +307,14 @@ try:
         endpoint = open_group('jigsaw')
         jigsaw_placements = generated['jigsaw'].solution_payload['placements']
         first_piece, first_slot = next(iter(jigsaw_placements.items()))
+        loose_box = a.locator('.jigsaw-tray [data-piece]').first.bounding_box(); assert loose_box
+        a.mouse.move(loose_box['x'] + loose_box['width'] / 2, loose_box['y'] + loose_box['height'] / 2)
+        remote_pointer = b.locator(f'.group-player-pointer[data-user="{ids[0]}"]')
+        remote_pointer.wait_for(state='visible')
+        pointer_position = remote_pointer.evaluate("node => { const matrix=new DOMMatrix(getComputedStyle(node).transform); return {x:matrix.e,y:matrix.f}; }")
+        remote_tray = b.locator('.jigsaw-tray').bounding_box(); assert remote_tray
+        assert remote_tray['x'] <= pointer_position['x'] <= remote_tray['x'] + remote_tray['width']
+        assert remote_tray['y'] <= pointer_position['y'] <= remote_tray['y'] + remote_tray['height']
         a.locator(f'[data-piece="{first_piece}"]').click()
         a.locator(f'[data-slot="{first_slot}"]').click()
         b.wait_for_function('''([piece,slot]) => {
@@ -319,7 +327,7 @@ try:
         assert b.locator('[data-jigsaw-reset]').is_disabled()
         act(endpoint, host, kind='reset')
         b.wait_for_function('piece => document.querySelector(`.jigsaw-tray [data-piece="${piece}"]`)', arg=first_piece)
-        print('Jigsaw shares snapped placements, attribution and host-only reset while rejecting invalid positions.')
+        print('Jigsaw shares tray pointers, snapped placements, attribution and host-only reset while rejecting invalid positions.')
 
         endpoint = open_group('maze')
         route = generated['maze'].solution_payload['path']
