@@ -155,6 +155,7 @@
 @media (max-width: 700px) {
   .admin-shell .admin-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 8px; }
   .admin-shell .admin-nav a { padding: 8px; font-size: 14px; overflow-wrap: anywhere; }
+  .admin-shell .admin-nav .admin-layout-switcher { grid-column: 1 / -1; }
 }
 
 :root {
