@@ -1,14 +1,14 @@
 {
   "schema": "puzzary.plugin.catalog.v1",
   "repository": "https://github.com/barrelcollector/puzzary-official-plugins",
-  "release": "plugins-v0.1.22",
+  "release": "plugins-v0.1.23",
   "plugins": [
     {
       "slug": "color",
       "name": "Color",
-      "version": "0.1.15",
-      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.22/puzzary-color-0.1.15.zip",
-      "sha256": "150661e8d4b651419fc14bfc6d49bef36df0353c0a7e04907f918d72e16f7354"
+      "version": "0.1.16",
+      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.23/puzzary-color-0.1.16.zip",
+      "sha256": "ad1d1a5a00de00ecc03cf766a3527c2cfaef99512cc78a23ad7e6933bba623d2"
     },
     {
       "slug": "cross_equations",
