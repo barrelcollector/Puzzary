@@ -134,6 +134,21 @@ try:
         progress = anonymous.request.get(lobby_api).json()['groups'][0]
         assert progress['status'] == 'in_progress' and progress['joinable']
 
+        locked = host.request.post(settings, data={
+            'allow_guests': True, 'public_lobby': True, 'participant_limit': 3,
+            'join_locked': True,
+        })
+        assert locked.ok and locked.json()['join_locked']
+        locked_item = anonymous.request.get(lobby_api).json()['groups'][0]
+        assert locked_item['status'] == 'locked' and not locked_item['joinable']
+        assert locked_item['status_label'] == 'Joining locked by host'
+        assert anonymous.request.get(lobby_api + '?available=open').json()['groups'] == []
+        assert anonymous.request.get(lobby_api + '?available=full').json()['groups'] == []
+        assert len(anonymous.request.get(lobby_api + '?available=locked').json()['groups']) == 1
+        assert host.request.post(settings, data={
+            'allow_guests': True, 'public_lobby': True, 'participant_limit': 3,
+        }).ok
+
         hidden_groups = []
         for puzzle_id in ['lobby-draft', 'lobby-hidden', 'lobby-archived']:
             with SessionLocal() as db:
@@ -147,7 +162,8 @@ try:
 
         other = publisher.request.post(create, data={}).json()
         other_settings = base + '/api/groups/' + other['id'] + '/settings'
-        assert host.request.post(other_settings, data={'public_lobby': True}).ok
+        other_listed = host.request.post(other_settings, data={'public_lobby': True})
+        assert other_listed.ok, other_listed.text()
         assert other['id'] in {group['id'] for group in anonymous.request.get(lobby_api).json()['groups']}
         assert host.request.post(base + '/api/groups/join', data={'code': other['code']}).ok
         transferred = publisher.request.post(base + '/api/groups/' + other['id'] + '/host', data={'user_id': host_id})

@@ -289,6 +289,13 @@ def authorize_request(request, db, user, administrative=False):
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return
+    if path == '/api/admin/tags':
+        if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any') or user.can('content.manage')):
+            raise HTTPException(403, 'Puzzle metadata permission required')
+        return
+    if path == '/admin/layout':
+        if not management_access(user): raise HTTPException(403,'Management access required')
+        return
     if path=='/admin':
         if not management_access(user): raise HTTPException(403,'Management access required')
         return

@@ -11,6 +11,18 @@ instructions and layout and can include the canonical online link or QR code.
 Download PDF or PNG when those formats are enabled. Printing never exposes the
 stored solution payload.
 
+Modules that support progress-aware printing offer **Blank puzzle** and
+**Current puzzle state** in the preview. Blank remains the default. Current
+state uses the signed-in player's saved progress, or the authorized shared
+state when opened from Group Solve. Supported play modules flush pending edits
+before opening the preview. Modules that have not declared progress-aware
+printing clearly remain blank-only.
+
+Current-state preview and export require a server connection because Core must
+authorize and load progress without placing private progress or solutions in an
+offline print cache. Offline puzzle play remains available according to each
+module's offline contract; reconnect before printing that state.
+
 ## Publish an issue
 
 Under **Admin > Publishing**, create an issue, add printable puzzles and text

@@ -122,6 +122,7 @@ class User(Base):
     permissions_initialized: Mapped[bool] = mapped_column(Boolean, default=False)
     permission_overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     appearance_theme: Mapped[str] = mapped_column(String(80), default="")
+    admin_layout: Mapped[str] = mapped_column(String(12), default="new")
     roles: Mapped[list[PermissionRole]] = relationship(secondary=user_role_links)
     account_groups: Mapped[list[AccountGroup]] = relationship(
         secondary=account_group_user_links, back_populates="users"
@@ -557,6 +558,8 @@ class GroupSolve(Base):
     allow_guests: Mapped[bool] = mapped_column(Boolean, default=False)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     public_lobby: Mapped[bool] = mapped_column(Boolean, default=False)
+    join_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    edits_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     closed: Mapped[bool] = mapped_column(Boolean, default=False)
     revision: Mapped[int] = mapped_column(Integer, default=0)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -577,6 +580,7 @@ class GroupMember(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     guest_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
     guest_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    role: Mapped[str] = mapped_column(String(16), default="player")
     status: Mapped[str] = mapped_column(String(16), default="active")
     focus: Mapped[str] = mapped_column(String(80), default="")
     presence: Mapped[dict | None] = mapped_column(JSON, nullable=True)

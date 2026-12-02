@@ -35,6 +35,7 @@ Base.metadata.create_all(engine)
 with SessionLocal() as db:
     initialize_permissions(db)
     player_role = db.scalar(select(PermissionRole).where(PermissionRole.name == "Player"))
+    publisher_role = db.scalar(select(PermissionRole).where(PermissionRole.name == "Publisher"))
     users = [
         User(
             display_name=name,
@@ -42,8 +43,8 @@ with SessionLocal() as db:
             is_active=True,
             session_version=1,
             password_hash=hash_password("Host-transfer-test-123"),
-            permissions_initialized=name == "QA participant",
-            roles=[player_role] if name == "QA participant" else [],
+            permissions_initialized=True,
+            roles=[player_role] if name == "QA participant" else [publisher_role],
         )
         for index, name in enumerate(["QA host", "QA first", "QA chosen", "QA participant"])
     ]
@@ -150,6 +151,8 @@ try:
         host_page.get_by_role("button", name="Transfer host to QA chosen").click()
         chosen_page.wait_for_function(f"document.querySelector('[data-player=\"{ids[2]}\"]')?.textContent.includes('(host)')")
         chosen_page.wait_for_function("!document.querySelector('#group-host').hidden")
+        former_host_state = host.request.get(endpoint).json()
+        assert former_host_state["host_id"] == ids[2] and not former_host_state["can_moderate"], former_host_state
         host_page.wait_for_function("document.querySelector('#group-host').hidden")
         assert "QA chosen is now the Group Solve host" in chosen_page.locator("#group-message").inner_text()
         assert chosen.request.get(endpoint).json()["state"]["answers"][editable] == edit_value

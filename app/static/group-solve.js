@@ -41,10 +41,11 @@
   }
   function options(form) { return {participant_limit:Number(form.elements.participant_limit.value), approval_required:form.elements.approval_required.checked, allow_guests:!!form.elements.allow_guests?.checked,
     password:form.elements.password?.value || '', remove_password:!!form.elements.remove_password?.checked, public_lobby:!!form.elements.public_lobby?.checked,
+    join_locked:!!form.elements.join_locked?.checked, edits_paused:!!form.elements.edits_paused?.checked,
     puzzle_options:Object.fromEntries([...form.querySelectorAll('[data-group-option]')].map(input => [input.dataset.groupOption,input.value]))}; }
   for (const [selector, url, body] of [
     ['#group-create', `/api/puzzles/${panel.dataset.puzzle}/groups`, options],
-    ['#group-join', '/api/groups/join', form => ({code:form.elements.code.value.trim()})]
+    ['#group-join', '/api/groups/join', form => ({code:form.elements.code.value.trim(),spectator:form.elements.spectator.checked})]
   ]) panel.querySelector(selector)?.addEventListener('submit', async event => {
     event.preventDefault();
     try { const result = await api(url, body(event.target)); location.assign(result.url); }
@@ -310,10 +311,13 @@
         if (modeOptions[input.dataset.groupOption] !== undefined) input.value = modeOptions[input.dataset.groupOption];
       });
     }
-    block(data.closed);
+    const readOnly = data.closed || data.edits_paused || data.role === 'spectator';
+    block(readOnly);
     if (data.closed) renderPresence([]);
     setText(panel.querySelector('#group-code'),data.code);
     let summary = data.closed ? 'Session closed. Shared progress is preserved.' :
+      data.role === 'spectator' ? 'Spectator mode. Shared progress is read-only.' :
+      data.edits_paused ? 'Shared edits are paused by the host.' :
       data.completed ? 'Group puzzle complete.' : `${data.found_count} of ${data.expected_count} filled. Shared progress.`;
     if (notice) summary = `${notice} ${summary}`;
     setText(status,summary);
@@ -325,6 +329,10 @@
     if (guestOption) guestOption.hidden = !data.can_allow_guests;
     const publicLobby = panel.querySelector('#group-settings [name=public_lobby]');
     if (publicLobby) publicLobby.checked = data.public_lobby;
+    const joinLocked = panel.querySelector('#group-settings [name=join_locked]');
+    if (joinLocked) joinLocked.checked = data.join_locked;
+    const editsPaused = panel.querySelector('#group-settings [name=edits_paused]');
+    if (editsPaused) editsPaused.checked = data.edits_paused;
     setText(panel.querySelector('#group-password-status'),data.password_protected ? 'Session password protection is enabled.' : 'Session password protection is disabled.');
     const list = panel.querySelector('#group-members');
     const visible = data.members.filter(m => ['active','pending'].includes(m.status));
@@ -339,11 +347,12 @@
         item.append(document.createElement('span'),document.createElement('span'));
         memberNodes.set(member.user_id,item); list.append(item);
       }
-      setText(item.firstElementChild,`${member.name}${member.user_id === data.host_id ? ' (host)' : member.guest ? ' (guest)' : ''} - ${member.status === 'pending' ? 'awaiting approval' : member.online ? 'online' : 'away'}`);
+      const identity = member.user_id === data.host_id ? 'host' : member.role === 'spectator' ? 'spectator' : member.guest ? 'guest' : 'player';
+      setText(item.firstElementChild,`${member.name} (${identity}) - ${member.status === 'pending' ? 'awaiting approval' : member.online ? 'online' : 'away'}`);
       item.classList.toggle('current-turn',adapter?.activePlayer?.(data) === member.user_id);
       const canTransfer = data.can_transfer_host && data.host_transfer_candidates.includes(member.user_id)
         && member.user_id !== data.host_id && member.status === 'active' && member.online;
-      const actions = `${host}:${data.closed}:${member.status}:${member.online}:${canTransfer}`;
+      const actions = `${host}:${data.closed}:${member.status}:${member.role}:${member.online}:${canTransfer}`;
       if (item.dataset.actions === actions) continue;
       item.dataset.actions = actions;
       const controls = item.lastElementChild; controls.replaceChildren();
@@ -362,8 +371,10 @@
       }
       item.style.setProperty('--player-color',member.color);
       if (host && member.user_id !== data.host_id && !data.closed) {
-        for (const action of member.status === 'pending' ? ['approve','remove'] : ['remove']) {
-          const button = document.createElement('button'); button.type = 'button'; button.textContent = action === 'approve' ? 'Approve' : 'Remove';
+        const actions = member.status === 'pending' ? ['approve','remove'] : [member.role === 'spectator' ? 'player' : 'spectator','kick','remove'];
+        for (const action of actions) {
+          const button = document.createElement('button'); button.type = 'button';
+          button.textContent = action === 'approve' ? 'Approve' : action === 'player' ? 'Make player' : action === 'spectator' ? 'Make spectator' : action === 'kick' ? 'Kick' : 'Block rejoin';
           button.addEventListener('click',async () => {
             mutation++;
             try { show(await api(`/api/groups/${id}/members`,{user_id:member.user_id,action}), adapter ? diff(adapter.read(),baseline) : {}); }
@@ -432,10 +443,15 @@
     save() {
       if (groupSaveTimer !== null) return;
       groupSaveTimer = setTimeout(() => { groupSaveTimer = null; send('patch'); },40);
+    },
+    async flush() {
+      if (groupSaveTimer !== null) { clearTimeout(groupSaveTimer); groupSaveTimer = null; }
+      while (busy) await new Promise(resolve => setTimeout(resolve, 20));
+      return (await send('patch')) !== false;
     }
   };
   async function send(kind, target = '') {
-    if (!ready || busy || moving || snapshot?.closed || !adapter) return;
+    if (!ready || busy || moving || snapshot?.closed || snapshot?.edits_paused || snapshot?.role === 'spectator' || !adapter) return;
     const before = adapter.read(), changes = diff(before, baseline);
     if (kind !== 'patch' && Object.keys(changes).length) {
       if (!await send('patch')) return false;
@@ -557,7 +573,7 @@
     try {
       show(await api(`/api/groups/${id}/puzzle`,{puzzle_id:moveForm.elements.puzzle_id.value,revision:snapshot.revision}));
     } catch (error) { message(error.message); }
-    finally { moving = false; if (!navigating) { block(snapshot?.closed); moveForm.querySelector('button').disabled = !!snapshot?.closed; } }
+    finally { moving = false; if (!navigating) { block(snapshot?.closed || snapshot?.edits_paused || snapshot?.role === 'spectator'); moveForm.querySelector('button').disabled = !!snapshot?.closed; } }
   });
   async function connect() {
     try {

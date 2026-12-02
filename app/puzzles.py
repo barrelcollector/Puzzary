@@ -62,6 +62,7 @@ class PuzzleType:
     description: str = ""
     supports_generator: bool = True
     supports_print: bool = True
+    supports_current_print: bool = False
     supports_web_play: bool = True
     digital_only: bool = False
     source_requirements: tuple[str, ...] = ()
