@@ -84,6 +84,11 @@ def child_check(scenario: str) -> None:
             "last_lifecycle_event_at", "last_lifecycle_event_hash",
             "last_mapping_sync_at", "last_mapping_status", "last_mapping_message",
         } <= identity_columns
+        assert {"join_locked", "edits_paused"} <= {
+            column["name"] for column in inspect(engine).get_columns("group_solves")
+        }
+        assert "role" in {column["name"] for column in inspect(engine).get_columns("group_members")}
+        assert "admin_layout" in {column["name"] for column in inspect(engine).get_columns("users")}
         assert {
             "dictionary_import_sources", "oidc_lifecycle_events", "account_groups",
             "account_group_user_links", "account_group_role_links", "oidc_claim_mappings",
@@ -95,7 +100,7 @@ def child_check(scenario: str) -> None:
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_oidc_jit_mapping"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0007_admin_layout"
     command.check(alembic_config())
 
 

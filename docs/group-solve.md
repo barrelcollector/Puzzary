@@ -12,9 +12,13 @@ participant limits, optional guests, a guest password, or listing in the public
 lobby. A public listing exposes only the information needed to choose a session,
 not its code, password, hidden puzzle data, or shared answers.
 
-Hosts can approve or remove participants, change session settings, transfer
-host control to an eligible account, or close the session. Guests are scoped to
-their one session and never receive account, library, or administration access.
+Hosts can approve participants, kick someone while allowing a later rejoin,
+block someone from rejoining that session, assign player or read-only spectator
+roles, lock new joins, pause shared edits, change session settings, transfer
+host control to an eligible player account, or close the session. Moderation is
+enforced by the server and recorded as solution-free session events. Guests are
+scoped to their one session and never receive account, library, or
+administration access.
 
 ## Join and collaborate
 

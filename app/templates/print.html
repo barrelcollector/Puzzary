@@ -20,6 +20,20 @@
   <section class="print-toolbar">
     <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Back to puzzle</a>
     <form class="print-size-form" method="get">
+      {% if request.query_params.get('group') %}<input type="hidden" name="group" value="{{ request.query_params.get('group') }}">{% endif %}
+      <label>
+        Content
+        <select name="mode">
+          <option value="blank" {% if print_mode == 'blank' %}selected{% endif %}>Blank puzzle</option>
+          {% if supports_current_print %}<option value="current" {% if print_mode == 'current' %}selected{% endif %}>Current puzzle state</option>{% endif %}
+        </select>
+      </label>
+      {% if supports_current_print %}
+        <p class="muted print-mode-note">Current-state preview and exports require a connection to load authorized progress.</p>
+      {% endif %}
+      {% if not supports_current_print %}
+        <p class="muted" role="status">This puzzle type supports blank printing only. Current puzzle state printing is not available.</p>
+      {% endif %}
       <label>
         Size
         <select name="size" onchange="if (this.value !== 'custom') { const f = this.form; f.width_mm.value = ''; f.height_mm.value = ''; f.margin_mm.value = ''; }">
@@ -56,6 +70,7 @@
   <header class="print-header">
     <h1>{{ puzzle.title }}</h1>
     <p>{{ puzzle.puzzle_type }}{% if puzzle.theme %} / {{ puzzle.theme }}{% endif %} / {{ puzzle.difficulty }}</p>
+    <p class="muted">{{ print_state_label }}</p>
   </header>
 
   {% if print_layout.show_prompt | default(true) and (print_layout.instructions or puzzle.prompt) %}
@@ -66,33 +81,30 @@
   {% if has_module_print_template %}
     {% include module_print_template %}
   {% elif print_payload.kind == "word_search" %}
+    {% set found_words = print_progress.get('found_words', []) if print_mode == 'current' else [] %}
     <section class="print-word-search">
       <div class="print-word-grid {% if print_payload.settings.print_style | default('boxed') == 'compact' %}compact{% endif %}" style="--grid-size: {{ print_payload.grid | length }}; --word-grid-target-cell: {% if print_payload.grid | length >= 22 %}22px{% elif print_payload.grid | length >= 18 %}25px{% else %}31px{% endif %}; --word-grid-font: {% if print_payload.grid | length >= 22 %}15px{% elif print_payload.grid | length >= 18 %}17px{% else %}20px{% endif %}">
         {% for row in print_payload.grid %}
           {% set y = loop.index0 %}
           {% for letter in row %}
             {% set cell_key = loop.index0 ~ ',' ~ y %}
-            <span class="{% if cell_key in print_gimme_cells %}print-gimme-cell{% endif %}">{{ letter }}</span>
+            <span class="{% if cell_key in print_gimme_cells %}print-gimme-cell{% endif %} {% if cell_key in print_found_word_cells %}print-found-cell{% endif %}">{{ letter }}</span>
           {% endfor %}
         {% endfor %}
       </div>
       <h2>Words</h2>
       <div class="print-word-list">
         {% for word in print_payload.words %}
-          <span class="{% if word | upper in print_gimme_words %}print-gimme-word{% endif %}">
+          <span class="{% if word | upper in print_gimme_words %}print-gimme-word{% endif %} {% if word | upper in found_words %}print-found-word{% endif %}">
             {{ word }}
             {% if word | upper in print_gimme_words %}<small>Gimme</small>{% endif %}
+            {% if word | upper in found_words %}<small>Found</small>{% endif %}
           </span>
         {% endfor %}
       </div>
     </section>
   {% elif print_payload.kind == "crossword" %}
-    {% set gimme_entries = [] %}
-    {% if print_payload.gimmes is defined and print_payload.gimmes.entries is defined %}
-      {% set gimme_entries = print_payload.gimmes.entries %}
-    {% elif puzzle.solution_payload.gimmes is defined and puzzle.solution_payload.gimmes.entries is defined %}
-      {% set gimme_entries = puzzle.solution_payload.gimmes.entries %}
-    {% endif %}
+    {% set gimme_entries = print_gimme_entries %}
     <section class="print-crossword">
       <div class="print-crossword-grid" style="--grid-size: {{ print_payload.grid[0] | length if print_payload.grid else 1 }}; --crossword-target-cell: {% if print_payload.grid and print_payload.grid[0] | length >= 14 %}28px{% elif print_payload.grid and print_payload.grid[0] | length >= 10 %}32px{% else %}36px{% endif %}">
         {% for row in print_payload.grid %}
@@ -170,6 +182,7 @@
       {% endif %}
     </section>
   {% elif print_payload.kind == "sudoku" %}
+    {% set current_answers = print_progress.get('answers', {}) if print_mode == 'current' else {} %}
     <section class="print-sudoku">
       <div
         class="print-sudoku-grid"
@@ -185,7 +198,7 @@
             <span
               class="{% if value %}given{% endif %}"
               style="{% if (x + 1) % box_cols == 0 and x + 1 < size %}border-right-width: 2px;{% endif %}{% if (y + 1) % box_rows == 0 and y + 1 < size %}border-bottom-width: 2px;{% endif %}"
-            >{{ value if value else "" }}</span>
+            >{{ value if value else current_answers.get(x ~ ',' ~ y, '') }}</span>
           {% endfor %}
         {% endfor %}
       </div>

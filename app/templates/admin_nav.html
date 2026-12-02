@@ -14,4 +14,9 @@
   {% if current_user.can('themes.manage') or current_user.can('settings.manage') %}<a href="/admin/themes">Themes</a>{% endif %}
   {% if current_user.can('issues.edit.own') or current_user.can('issues.edit.any') %}<a href="/admin/publishing">Publishing</a>{% endif %}
   {% if current_user.can('audit.view') %}<a href="/admin/audit">Audit Log</a>{% endif %}
+  <form method="post" action="/admin/layout" class="admin-layout-switcher" data-layout-switcher>
+    <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+    <label>Layout<select name="layout"><option value="new" {% if admin_layout == 'new' %}selected{% endif %}>New</option><option value="old" {% if admin_layout == 'old' %}selected{% endif %}>Old</option></select></label>
+    <button type="submit" class="ghost-button">Switch</button>
+  </form>
 </nav>

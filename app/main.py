@@ -1590,7 +1590,12 @@ def authorized_render_url(puzzle, user, request, db):
         'api':bool(request.headers.get('authorization')),
         'puzzle_access': puzzle_unlock_fingerprint(puzzle) if puzzle.access_password_hash else '',
     })
-    return puzzle_print_render_url(puzzle.id,db) + '?' + urlencode({'render_token':token})
+    query = {'render_token': token}
+    if request.query_params.get('mode') == 'current':
+        query['mode'] = 'current'
+    if request.query_params.get('group'):
+        query['group'] = request.query_params['group']
+    return puzzle_print_render_url(puzzle.id,db) + '?' + urlencode(query)
 
 
 def puzzle_qr_short_url(puzzle_id: str, db: Session | None = None) -> str:
@@ -1888,15 +1893,14 @@ def existing_imported_puzzle(db: Session, item: dict) -> Puzzle | None:
     origin = item.get("origin") if isinstance(item.get("origin"), dict) else {}
     origin_id = normalize_import_id(item)
     origin_url = str(origin.get("url") or "").strip()
-    imported = db.scalars(select(Puzzle).where(Puzzle.source == "imported")).all()
-    for puzzle in imported:
-        metadata = puzzle.puzzle_metadata if isinstance(puzzle.puzzle_metadata, dict) else {}
-        imported_origin = metadata.get("import_origin") if isinstance(metadata.get("import_origin"), dict) else {}
-        if origin_id and str(imported_origin.get("id") or "") == origin_id:
-            return puzzle
-        if origin_url and str(imported_origin.get("url") or "") == origin_url:
-            return puzzle
-    return None
+    matches = []
+    if origin_id:
+        matches.append(Puzzle.puzzle_metadata["import_origin"]["id"].as_string() == origin_id)
+    if origin_url:
+        matches.append(Puzzle.puzzle_metadata["import_origin"]["url"].as_string() == origin_url)
+    if not matches:
+        return None
+    return db.scalar(select(Puzzle).where(Puzzle.source == "imported", or_(*matches)).limit(1))
 
 
 def validate_portable_puzzle_item(db: Session, item: dict) -> tuple[bool, str]:
@@ -2217,6 +2221,7 @@ def import_portable_puzzles(
     dry_run: bool = True,
     duplicate_policy: str = "skip",
     import_ids: list[str] | None = None,
+    idempotency_key: str = "",
 ) -> dict:
     selected_ids = {str(item_id) for item_id in (import_ids or []) if str(item_id).strip()}
     result = {
@@ -2249,6 +2254,21 @@ def import_portable_puzzles(
             row["action"] = "unsupported"
             result["items"].append(row)
             continue
+        prior_request_import = None
+        if idempotency_key:
+            prior_request_import = db.scalar(select(Puzzle).where(
+                Puzzle.source == "imported",
+                Puzzle.puzzle_metadata["import_request_id"].as_string() == idempotency_key,
+                Puzzle.puzzle_metadata["import_request_item"].as_string() == origin_id,
+            ))
+        if prior_request_import is not None:
+            result["duplicates"] += 1
+            result["skipped"] += 1
+            row["action"] = "duplicate"
+            row["existing_id"] = prior_request_import.id
+            row["local_id"] = prior_request_import.id
+            result["items"].append(row)
+            continue
         duplicate = existing_imported_puzzle(db, item)
         if duplicate is not None and duplicate_policy != "copy":
             result["duplicates"] += 1
@@ -2268,6 +2288,7 @@ def import_portable_puzzles(
             "imported_at": utcnow().isoformat(),
             "import_origin": origin,
             "import_schema": str(item.get("schema") or "puzzary.puzzle.item.v1"),
+            **({"import_request_id": idempotency_key, "import_request_item": origin_id} if idempotency_key else {}),
         }
         draft = bool(creator and not can_owned(creator,'puzzles','publish',creator.id))
         metadata['draft'] = draft
@@ -2938,6 +2959,20 @@ def printable_gimme_words(puzzle: Puzzle) -> list[str]:
     if not isinstance(gimmes, dict):
         return []
     return sorted({str(word).upper() for word in gimmes.get("words", []) if str(word).strip()})
+
+
+def printable_gimme_entries(puzzle: Puzzle) -> list[dict[str, int | str]]:
+    print_payload = puzzle.print_payload if isinstance(puzzle.print_payload, dict) else {}
+    solution_payload = puzzle.solution_payload if isinstance(puzzle.solution_payload, dict) else {}
+    gimmes = print_payload.get("gimmes") if isinstance(print_payload.get("gimmes"), dict) else solution_payload.get("gimmes", {})
+    if not isinstance(gimmes, dict):
+        return []
+    return [
+        {"number": int(entry["number"]), "direction": str(entry["direction"])[:12]}
+        for entry in gimmes.get("entries", [])
+        if isinstance(entry, dict) and str(entry.get("number", "")).isdigit()
+        and entry.get("direction") in {"across", "down"}
+    ]
 
 
 def serialize_tag(tag: PuzzleTag) -> dict:
@@ -6153,11 +6188,99 @@ def admin_context(
     selected_puzzle: Puzzle | None = None,
     manual_form_error: str = "",
 ) -> dict:
-    puzzles = db.scalars(select(Puzzle).order_by(desc(Puzzle.created_at))).all()
+    puzzle_search = request.query_params.get("q", "").strip()[:120] if section == "puzzles" else ""
+    puzzle_type_filter = request.query_params.get("puzzle_type", "").strip()[:40] if section == "puzzles" else ""
+    puzzle_status = request.query_params.get("status", "any") if section == "puzzles" else "any"
+    if puzzle_status not in {"any", "published", "scheduled", "draft", "archived"}:
+        puzzle_status = "any"
+    puzzle_sort = request.query_params.get("sort", "created_desc") if section == "puzzles" else "created_desc"
+    if puzzle_sort not in {"created_desc", "created_asc", "title_asc", "title_desc"}:
+        puzzle_sort = "created_desc"
+    page_text = request.query_params.get("page", "1")[:6]
+    puzzle_page = max(1, int(page_text)) if page_text.isdigit() else 1
+    size_text = request.query_params.get("page_size", "25")
+    puzzle_page_size = int(size_text) if size_text in {"10", "25", "50", "100"} else 25
+    puzzle_statement = select(Puzzle).options(
+        selectinload(Puzzle.tags), selectinload(Puzzle.category), selectinload(Puzzle.word_bank),
+        selectinload(Puzzle.guest_links),
+    )
+    puzzle_conditions = []
+    now = utcnow()
+    draft_value = func.coalesce(Puzzle.puzzle_metadata["draft"].as_boolean(), False)
+    if section == "puzzles":
+        permissions = effective_permissions(user)
+        has_any_scope = any(
+            permission.startswith("puzzles.") and permission.endswith(".any")
+            for permission in permissions
+        )
+        if not has_any_scope:
+            access_conditions = []
+            if any(
+                permission.startswith("puzzles.") and permission.endswith(".own")
+                for permission in permissions
+            ):
+                access_conditions.append(Puzzle.created_by_id == user.id)
+            if "library.view" in permissions:
+                access_conditions.append(
+                    (Puzzle.archived_at.is_(None)) & (draft_value.is_(False))
+                    & or_(Puzzle.publish_at.is_(None), Puzzle.publish_at <= now)
+                )
+            if "library.archived_view" in permissions:
+                access_conditions.append(Puzzle.archived_at.is_not(None))
+            puzzle_conditions.append(or_(*access_conditions) if access_conditions else Puzzle.id == "")
+    if puzzle_search:
+        match = f"%{puzzle_search}%"
+        puzzle_conditions.append(or_(
+            Puzzle.title.ilike(match), Puzzle.id.ilike(match), Puzzle.theme.ilike(match),
+            Puzzle.puzzle_type.ilike(match), Puzzle.difficulty.ilike(match),
+        ))
+    if puzzle_type_filter:
+        puzzle_conditions.append(Puzzle.puzzle_type == puzzle_type_filter)
+    if puzzle_status == "archived":
+        puzzle_conditions.append(Puzzle.archived_at.is_not(None))
+    elif puzzle_status == "draft":
+        puzzle_conditions.extend((Puzzle.archived_at.is_(None), draft_value.is_(True)))
+    elif puzzle_status == "scheduled":
+        puzzle_conditions.extend((Puzzle.archived_at.is_(None), draft_value.is_(False), Puzzle.publish_at > now))
+    elif puzzle_status == "published":
+        puzzle_conditions.extend((
+            Puzzle.archived_at.is_(None), draft_value.is_(False),
+            or_(Puzzle.publish_at.is_(None), Puzzle.publish_at <= now),
+        ))
+    if puzzle_conditions:
+        puzzle_statement = puzzle_statement.where(*puzzle_conditions)
+    order = {
+        "created_desc": (desc(Puzzle.created_at), desc(Puzzle.id)),
+        "created_asc": (Puzzle.created_at, Puzzle.id),
+        "title_asc": (Puzzle.title, Puzzle.id),
+        "title_desc": (desc(Puzzle.title), desc(Puzzle.id)),
+    }[puzzle_sort]
+    puzzle_total = (
+        db.scalar(select(func.count(Puzzle.id)).where(*puzzle_conditions)) or 0
+        if section in {"dashboard", "puzzles"} else 0
+    )
+    if section == "puzzles":
+        puzzle_page = min(puzzle_page, max(1, math.ceil(puzzle_total / puzzle_page_size)))
+        puzzle_statement = puzzle_statement.order_by(*order).offset((puzzle_page - 1) * puzzle_page_size).limit(puzzle_page_size)
+    elif section == "dashboard":
+        puzzle_statement = puzzle_statement.order_by(desc(Puzzle.created_at)).limit(100)
+    elif section in {"series", "publishing"}:
+        puzzle_statement = puzzle_statement.order_by(desc(Puzzle.created_at))
+    else:
+        puzzle_statement = puzzle_statement.order_by(desc(Puzzle.created_at)).limit(100)
+    puzzles = db.scalars(puzzle_statement).all() if section in {"dashboard", "puzzles", "series", "publishing"} else []
     puzzles = [p for p in puzzles if can_view(user, p) or can_owned(user, 'puzzles', 'edit', p.created_by_id)]
-    all_word_banks = db.scalars(select(WordBank).order_by(WordBank.name)).all()
+    puzzle_totals = ({
+        "all": db.scalar(select(func.count(Puzzle.id))) or 0,
+        "live": db.scalar(select(func.count(Puzzle.id)).where(Puzzle.archived_at.is_(None))) or 0,
+        "archived": db.scalar(select(func.count(Puzzle.id)).where(Puzzle.archived_at.is_not(None))) or 0,
+    } if section == "dashboard" else {"all": puzzle_total, "live": 0, "archived": 0})
+    needs_word_banks = section in {"dashboard", "generate", "word_banks", "word_bank_detail", "puzzle_edit"}
+    all_word_banks = db.scalars(select(WordBank).order_by(WordBank.name)).all() if needs_word_banks else []
     word_banks = [bank for bank in all_word_banks if bank.archived_at is None]
-    categories = db.scalars(select(PuzzleCategory).order_by(PuzzleCategory.name)).all()
+    categories = db.scalars(select(PuzzleCategory).order_by(PuzzleCategory.name)).all() if section in {
+        "puzzles", "generate", "puzzle_edit", "word_banks", "word_bank_detail"
+    } else []
     tag_statement = select(PuzzleTag).order_by(PuzzleTag.tag_type, PuzzleTag.name)
     page_value = request.query_params.get("page", "1")[:6]
     list_page = max(1, int(page_value)) if page_value.isdigit() else 1
@@ -6176,22 +6299,21 @@ def admin_context(
         tag_total = db.scalar(count_statement.where(*conditions)) or 0
         list_page = min(list_page, max(1, (tag_total + 199) // 200))
         tag_statement = tag_statement.where(*conditions).offset((list_page - 1) * 200).limit(200)
-    if section not in {"dashboard", "tags", "tag_detail"}:
-        tag_statement = tag_statement.where(PuzzleTag.tag_type != "Clue")
-    tags = db.scalars(tag_statement).all()
+    tags = db.scalars(tag_statement).all() if section in {"dashboard", "tags", "tag_detail"} else []
     tag_groups: dict[str, list[PuzzleTag]] = {}
     tag_usage = tag_usage_counts(db, tags) if section in {"dashboard", "tags", "tag_detail"} else {}
     for tag in tags:
         tag_groups.setdefault(tag.tag_type or "General", []).append(tag)
+    needs_activity = section in {"dashboard", "activity"}
     activity_events = db.scalars(
         select(PuzzleActivityEvent)
         .options(selectinload(PuzzleActivityEvent.puzzle), selectinload(PuzzleActivityEvent.user))
         .order_by(desc(PuzzleActivityEvent.created_at), desc(PuzzleActivityEvent.id))
         .limit(50)
-    ).all()
-    attempts = db.scalars(select(PuzzleAttempt).order_by(desc(PuzzleAttempt.created_at)).limit(20)).all()
-    progress_rows = db.scalars(select(PuzzleProgress).order_by(desc(PuzzleProgress.updated_at)).limit(20)).all()
-    photos = db.scalars(select(PuzzlePhoto).order_by(desc(PuzzlePhoto.created_at)).limit(20)).all()
+    ).all() if needs_activity else []
+    attempts = db.scalars(select(PuzzleAttempt).order_by(desc(PuzzleAttempt.created_at)).limit(20)).all() if needs_activity else []
+    progress_rows = db.scalars(select(PuzzleProgress).order_by(desc(PuzzleProgress.updated_at)).limit(20)).all() if needs_activity else []
+    photos = db.scalars(select(PuzzlePhoto).order_by(desc(PuzzlePhoto.created_at)).limit(20)).all() if needs_activity else []
     if not user.can('activity.view'):
         activity_events, attempts, progress_rows, photos = [], [], [], []
     dictionary_words = []
@@ -6215,16 +6337,16 @@ def admin_context(
             dictionary_page = min(dictionary_page, max(1, (dictionary_total + 99) // 100))
             statement = statement.offset((dictionary_page - 1) * 100).limit(100)
         dictionary_words = db.scalars(statement).all()
-    recent_words = db.scalars(select(DictionaryWord).order_by(desc(DictionaryWord.created_at)).limit(8)).all()
-    recent_word_banks = db.scalars(select(WordBank).order_by(desc(WordBank.created_at)).limit(8)).all()
-    dictionary_import_sources = db.scalars(select(DictionaryImportSource).order_by(DictionaryImportSource.name)).all()
-    admin_users = db.scalars(select(User).order_by(User.display_name)).all()
+    recent_words = db.scalars(select(DictionaryWord).order_by(desc(DictionaryWord.created_at)).limit(8)).all() if section == "dashboard" else []
+    recent_word_banks = db.scalars(select(WordBank).order_by(desc(WordBank.created_at)).limit(8)).all() if section == "dashboard" else []
+    dictionary_import_sources = db.scalars(select(DictionaryImportSource).order_by(DictionaryImportSource.name)).all() if section == "dictionary" else []
+    admin_users = db.scalars(select(User).order_by(User.display_name)).all() if section == "users" else []
     if not user.can('users.view'):
         admin_users = []
     bank_counts = word_bank_entry_counts(db, all_word_banks) if section in {"dashboard", "word_banks"} else {}
     bank_entries = {selected_word_bank.id: word_bank_entries(db, selected_word_bank, dictionary_words=dictionary_words)} if selected_word_bank is not None else {}
     dashboard_review = dashboard_review_context(db, puzzles, dictionary_words, all_word_banks, tags, bank_counts, tag_usage) if section == "dashboard" else {}
-    series = db.scalars(select(PuzzleSeries).order_by(desc(PuzzleSeries.updated_at), PuzzleSeries.title)).all()
+    series = db.scalars(select(PuzzleSeries).order_by(desc(PuzzleSeries.updated_at), PuzzleSeries.title)).all() if section == "series" else []
     series = [item for item in series if series_admin_bypass(user, item)]
     effective_base_url = app_base_url(db)
     transport_warnings = list(TRANSPORT_CONFIG.warnings)
@@ -6234,26 +6356,13 @@ def admin_context(
         )
     if (TRANSPORT_CONFIG.native_tls or TRANSPORT_CONFIG.https_redirect) and not effective_base_url.lower().startswith("https://"):
         transport_warnings.append("TLS or HTTPS redirect is enabled, but the saved public base URL still uses HTTP.")
-    return {
-        "request": request,
-        "current_user": user,
-        "section": section,
-        "now_utc": utcnow(),
-        "issues": [i for i in db.scalars(select(PublishedIssue).order_by(desc(PublishedIssue.created_at))) if can_owned(user,'issues','edit',i.created_by_id)] if section == "publishing" else [],
-        "series": series,
-        "selected_series": None,
-        "selected_issue": None,
-        "publishing_puzzles": [
-            {"id": puzzle.id, "title": puzzle.title, "puzzle_type": puzzle.puzzle_type,
-             "archived": puzzle.archived_at is not None}
-            for puzzle in puzzles
-            if puzzle_is_published(puzzle)
-            and not puzzle_is_unlisted(puzzle)
-            and not puzzle.access_password_hash
-            and (plugin := get_puzzle_type(puzzle.puzzle_type)) is not None
-            and plugin.supports_print and not plugin.digital_only
-        ] if section == "publishing" else [],
-        "app_settings": {
+    settings_context = {}
+    oidc_roles = []
+    oidc_safe_roles = []
+    oidc_account_groups = []
+    oidc_claim_preview = None
+    if section == "settings":
+        settings_context = {
             "public_base_url": effective_base_url,
             "default_base_url": DEFAULT_APP_BASE_URL,
             "oidc_login_mode": oidc_login_mode(db),
@@ -6271,15 +6380,47 @@ def admin_context(
                 "secure_cookies": TRANSPORT_CONFIG.secure_cookies,
                 "warnings": transport_warnings,
             },
-        },
-        "oidc_roles": db.scalars(select(PermissionRole).order_by(PermissionRole.name)).all(),
-        "oidc_safe_roles": [
-            role for role in db.scalars(select(PermissionRole).order_by(PermissionRole.name))
-            if set(role.permissions or []) <= PLAYER
-        ],
-        "oidc_account_groups": db.scalars(select(AccountGroup).order_by(AccountGroup.name)).all(),
-        "oidc_claim_preview": request.session.pop("oidc_claim_preview", None),
+        }
+        oidc_roles = db.scalars(select(PermissionRole).order_by(PermissionRole.name)).all()
+        oidc_safe_roles = [role for role in oidc_roles if set(role.permissions or []) <= PLAYER]
+        oidc_account_groups = db.scalars(select(AccountGroup).order_by(AccountGroup.name)).all()
+        oidc_claim_preview = request.session.pop("oidc_claim_preview", None)
+    needs_generation = section in {"generate", "puzzle_edit"}
+    return {
+        "request": request,
+        "current_user": user,
+        "admin_layout": user.admin_layout if user.admin_layout in {"old", "new"} else "new",
+        "section": section,
+        "now_utc": utcnow(),
+        "issues": [i for i in db.scalars(select(PublishedIssue).order_by(desc(PublishedIssue.created_at))) if can_owned(user,'issues','edit',i.created_by_id)] if section == "publishing" else [],
+        "series": series,
+        "selected_series": None,
+        "selected_issue": None,
+        "publishing_puzzles": [
+            {"id": puzzle.id, "title": puzzle.title, "puzzle_type": puzzle.puzzle_type,
+             "archived": puzzle.archived_at is not None}
+            for puzzle in puzzles
+            if puzzle_is_published(puzzle)
+            and not puzzle_is_unlisted(puzzle)
+            and not puzzle.access_password_hash
+            and (plugin := get_puzzle_type(puzzle.puzzle_type)) is not None
+            and plugin.supports_print and not plugin.digital_only
+        ] if section == "publishing" else [],
+        "app_settings": settings_context,
+        "oidc_roles": oidc_roles,
+        "oidc_safe_roles": oidc_safe_roles,
+        "oidc_account_groups": oidc_account_groups,
+        "oidc_claim_preview": oidc_claim_preview,
         "puzzles": puzzles,
+        "puzzle_total": puzzle_total,
+        "puzzle_page": puzzle_page,
+        "puzzle_page_size": puzzle_page_size,
+        "puzzle_has_more": puzzle_page * puzzle_page_size < puzzle_total,
+        "puzzle_search": puzzle_search,
+        "puzzle_type_filter": puzzle_type_filter,
+        "puzzle_status_filter": puzzle_status,
+        "puzzle_sort": puzzle_sort,
+        "puzzle_totals": puzzle_totals,
         "live_puzzles": [puzzle for puzzle in puzzles if puzzle.archived_at is None],
         "archived_puzzles": [puzzle for puzzle in puzzles if puzzle.archived_at is not None],
         "all_word_banks": all_word_banks,
@@ -6317,9 +6458,10 @@ def admin_context(
         "selected_tag": selected_tag,
         "selected_puzzle": selected_puzzle,
         "manual_form_error": manual_form_error,
-        "puzzle_types": list_enabled_puzzle_types(db),
+        "puzzle_import_request_id": secrets.token_urlsafe(18),
+        "puzzle_types": list_enabled_puzzle_types(db) if needs_generation else [],
         "all_puzzle_types": list_puzzle_types(),
-        "generation_schemas": puzzle_type_generation_schemas(db),
+        "generation_schemas": puzzle_type_generation_schemas(db) if needs_generation else {},
         "plugin_management": plugin_management_context(db) if section == "plugins" else {},
     }
 
@@ -6357,6 +6499,27 @@ def render_admin(
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page(request: Request, db: Session = Depends(get_db)):
     return render_admin(request, db, "dashboard")
+
+
+@app.post("/admin/layout")
+def admin_layout_preference(
+    request: Request,
+    layout: str = Form(...),
+    return_to: str = Form("/admin"),
+    db: Session = Depends(get_db),
+):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if layout not in {"old", "new"}:
+        raise HTTPException(422, "Choose the old or new admin layout")
+    user.admin_layout = layout
+    db.commit()
+    parsed = urlparse(return_to)
+    destination = parsed.path if not parsed.scheme and not parsed.netloc and parsed.path.startswith("/admin") else "/admin"
+    if parsed.query:
+        destination += f"?{parsed.query}"
+    return RedirectResponse(destination, status_code=303)
 
 
 @app.get("/admin/puzzles", response_class=HTMLResponse)
@@ -6618,6 +6781,42 @@ def admin_taxonomy_page(request: Request, db: Session = Depends(get_db)):
 @app.get("/admin/tags", response_class=HTMLResponse)
 def admin_tags_page(request: Request, db: Session = Depends(get_db)):
     return render_admin(request, db, "tags")
+
+
+@app.get("/api/admin/tags")
+def admin_tag_search(
+    request: Request,
+    q: str = "",
+    page: int = 1,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        raise HTTPException(401, "Sign in to search tags")
+    if not (user.can("puzzles.metadata.own") or user.can("puzzles.metadata.any") or user.can("content.manage")):
+        raise HTTPException(403, "Puzzle metadata permission required")
+    page = max(1, page)
+    limit = max(1, min(50, limit))
+    search = q.strip()[:120]
+    conditions = [PuzzleTag.tag_type != "Clue"]
+    if search:
+        conditions.append(or_(
+            PuzzleTag.name.icontains(search, autoescape=True),
+            PuzzleTag.tag_type.icontains(search, autoescape=True),
+            PuzzleTag.slug.icontains(search, autoescape=True),
+        ))
+    total = db.scalar(select(func.count(PuzzleTag.id)).where(*conditions)) or 0
+    tags = db.scalars(
+        select(PuzzleTag).where(*conditions).order_by(PuzzleTag.tag_type, PuzzleTag.name)
+        .offset((page - 1) * limit).limit(limit)
+    ).all()
+    return {
+        "items": [serialize_tag(tag) for tag in tags],
+        "page": page,
+        "total": total,
+        "has_more": page * limit < total,
+    }
 
 
 @app.get("/admin/tags/{tag_id}", response_class=HTMLResponse)
@@ -7833,6 +8032,7 @@ async def admin_import_puzzles(
     source_api_token: str = Form(""),
     dry_run: bool = Form(True),
     duplicate_policy: str = Form("skip"),
+    import_request_id: str = Form(""),
     upload: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ):
@@ -7845,6 +8045,9 @@ async def admin_import_puzzles(
         if len(uploaded_text) > 1_000_000:
             raise HTTPException(status_code=400, detail="Uploaded puzzle file is too large")
     context = admin_context(request, db, user, "puzzles")
+    request_id = import_request_id.strip()
+    if request_id and (len(request_id) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", request_id)):
+        raise HTTPException(422, "Import request identifier is invalid")
     try:
         items = parse_puzzle_import_items(
             source_text=uploaded_text or source_text,
@@ -7857,6 +8060,7 @@ async def admin_import_puzzles(
             creator=user,
             dry_run=dry_run,
             duplicate_policy=duplicate_policy,
+            idempotency_key=request_id,
         )
     except ValueError as error:
         result = {
@@ -7947,6 +8151,7 @@ async def admin_update_puzzle_metadata(
     access_password: str = Form(""),
     remove_access_password: bool = Form(False),
     offline_allowed: bool = Form(True),
+    return_to: str = Form("/admin/puzzles"),
     db: Session = Depends(get_db),
 ):
     user = require_admin_user(request, db)
@@ -7981,7 +8186,11 @@ async def admin_update_puzzle_metadata(
             require_owned(user, 'puzzles', 'publish', puzzle.created_by_id)
             schedule_puzzle(db, user, puzzle, publish_at or '')
         db.commit()
-    return RedirectResponse(url="/admin/puzzles", status_code=303)
+    parsed_return = urlparse(return_to)
+    destination = parsed_return.path if not parsed_return.scheme and not parsed_return.netloc and parsed_return.path == "/admin/puzzles" else "/admin/puzzles"
+    if parsed_return.query:
+        destination += f"?{parsed_return.query}"
+    return RedirectResponse(url=destination, status_code=303)
 
 
 @app.post("/admin/generate")
@@ -9051,6 +9260,61 @@ def puzzle_pdf_response(puzzle_id: str, request: Request, db: Session, user: Use
     })
 
 
+def printable_progress_state(
+    puzzle: Puzzle,
+    puzzle_type,
+    request: Request,
+    db: Session,
+    user: User | None,
+) -> tuple[str, dict, str]:
+    mode = str(request.query_params.get("mode", "blank")).strip().lower()
+    if mode not in {"blank", "current"}:
+        raise HTTPException(status_code=422, detail="Print mode must be blank or current")
+    if mode == "blank":
+        return mode, {}, "Blank puzzle"
+    if not puzzle_type.supports_current_print:
+        raise HTTPException(status_code=422, detail="This puzzle type does not support current-state printing")
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to print current puzzle progress")
+
+    group_id = str(request.query_params.get("group", "")).strip()
+    if group_id:
+        from app.groups import group_for, member_for
+        group = group_for(db, group_id)
+        if group.puzzle_id != puzzle.id:
+            raise HTTPException(status_code=409, detail="The Group Solve is on a different puzzle")
+        member_for(db, group, user)
+        state = deepcopy(group.state or {})
+        source = "Current shared Group Solve state"
+    else:
+        progress = progress_record_for_user(db, puzzle, user)
+        state = deepcopy(progress.progress_payload or {}) if progress is not None else {}
+        source = "Current saved puzzle state"
+
+    # Attribution and per-player server bookkeeping are not part of a printed
+    # puzzle and can disclose identities without improving the rendering.
+    for key in list(state):
+        if str(key).startswith("_") or key in {"player_penalties", "current_penalty"}:
+            state.pop(key, None)
+    return mode, state, source
+
+
+def printable_found_word_cells(puzzle: Puzzle, progress: dict) -> set[str]:
+    found = {str(word).strip().upper() for word in progress.get("found_words", []) if str(word).strip()}
+    cells = set()
+    solution = puzzle.solution_payload if isinstance(puzzle.solution_payload, dict) else {}
+    for placement in solution.get("placements", []):
+        if not isinstance(placement, dict) or str(placement.get("word", "")).upper() not in found:
+            continue
+        start, direction = placement.get("start", []), placement.get("direction", [])
+        word = str(placement.get("word", ""))
+        if len(start) != 2 or len(direction) != 2:
+            continue
+        for index in range(len(word)):
+            cells.add(f"{int(start[0]) + int(direction[0]) * index},{int(start[1]) + int(direction[1]) * index}")
+    return cells
+
+
 def render_puzzle_print_page(
     puzzle_id: str,
     request: Request,
@@ -9067,20 +9331,33 @@ def render_puzzle_print_page(
     puzzle_type = get_puzzle_type(puzzle.puzzle_type)
     if puzzle_type is None or not puzzle_type.supports_print or puzzle_type.digital_only:
         raise HTTPException(status_code=404, detail="This puzzle does not support printing")
+    print_mode, print_progress, print_state_label = printable_progress_state(
+        puzzle, puzzle_type, request, db, user
+    )
     print_layout = apply_print_request_layout(print_layout_context(puzzle, puzzle_type, db), request)
+    printable_puzzle = SimpleNamespace(
+        id=puzzle.id, title=puzzle.title, puzzle_type=puzzle.puzzle_type,
+        theme=puzzle.theme, difficulty=puzzle.difficulty, prompt=puzzle.prompt,
+    )
     return templates.TemplateResponse(
         request,
         "print.html",
         {
             "request": request,
-            "puzzle": puzzle,
+            "puzzle": printable_puzzle,
             "current_user": user,
             "puzzle_type_definition": puzzle_type,
             "print_payload": puzzle.print_payload or {},
+            "print_mode": print_mode,
+            "print_progress": print_progress,
+            "print_found_word_cells": printable_found_word_cells(puzzle, print_progress),
+            "print_state_label": print_state_label,
+            "supports_current_print": puzzle_type.supports_current_print,
             "has_module_print_template": template_exists(f"puzzle_print/{puzzle.puzzle_type}.html"),
             "print_layout": print_layout,
             "print_gimme_cells": printable_gimme_cells(puzzle),
             "print_gimme_words": printable_gimme_words(puzzle),
+            "print_gimme_entries": printable_gimme_entries(puzzle),
             "show_print_toolbar": show_toolbar,
             "hide_app_chrome": not show_toolbar,
             "print_pdf_css": (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8") if pdf_mode else None,

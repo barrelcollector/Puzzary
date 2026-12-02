@@ -335,11 +335,18 @@ Without a custom play template, Puzzary falls back to a simple prompt and answer
 
 ## Print Support
 
-Modules can provide `app/templates/puzzle_print/{slug}.html` for custom print rendering without editing the central print dispatcher. It receives `puzzle`, `print_payload`, and `print_layout`; include necessary module CSS in the fragment so immutable issue snapshots preserve it.
+Modules can provide `app/templates/puzzle_print/{slug}.html` for custom print rendering without editing the central print dispatcher. It receives `puzzle`, `print_payload`, `print_layout`, `print_mode`, and the authorized `print_progress` snapshot; include necessary module CSS in the fragment so immutable issue snapshots preserve it. The snapshot never includes solution data or Group Solve attribution bookkeeping.
 
 For a manual canvas editor, declare `manual_editor_script` as a static asset filename. Register `window.PuzzaryManualEditors[slug] = (form, parts) => { ... }` in that script. `parts` supplies the toolbar, canvas, and properties regions; synchronize the declared `manual_*` form fields. The admin loads registered module editor assets automatically.
 
 Set `supports_print=True` and provide a `PrintLayout`. If layout details depend on generated payload data, provide `print_layout_builder`.
+
+Set `supports_current_print=True` only when the module's print template or the
+core renderer can accurately render its normalized progress. Play scripts with
+delayed saves should expose `window.PuzzaryPrintState.flush()` and return a
+promise that resolves only after current local edits are saved. Core invokes
+that hook before entering the preview. Group Solve uses its shared-state flush
+automatically. A module without this declaration remains explicitly blank-only.
 
 Every print-enabled module automatically participates in:
 

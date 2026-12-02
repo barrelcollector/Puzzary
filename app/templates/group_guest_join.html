@@ -8,6 +8,7 @@
     <label>Guest display name <input name="name" maxlength="80" autocomplete="nickname" required></label>
     {% if password_protected %}<label>Session password <input name="password" type="password" maxlength="128" autocomplete="current-password" required></label>{% endif %}
     {% if puzzle_password_protected %}<label>Puzzle access password <input name="puzzle_password" type="password" maxlength="128" autocomplete="current-password" required><small class="muted">This is separate from the Group Solve session password.</small></label>{% endif %}
+    <label><input name="spectator" type="checkbox"> Join as a read-only spectator</label>
     <button type="submit">Join as guest</button>
     <p id="guest-message" role="status" aria-live="polite"></p>
   </form>

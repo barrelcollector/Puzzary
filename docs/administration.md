@@ -52,6 +52,30 @@ mapping, duplicate handling, warnings, attribution, and rejected rows. See the
 [word-bank transfer guide](word-bank-imports.md) for supported formats and
 network security limits.
 
+The puzzle administration list is paginated in the database. Search, status,
+type, sorting, and page-size controls apply to the full matching library rather
+than only the visible page. Puzzle tags appear as removable chips; **Add Tag**
+opens a keyboard-accessible search that requests at most 20 tags at a time.
+This avoids embedding the complete tag catalog in every puzzle card.
+
+Administrators can switch between **New** and **Old** layouts from the admin
+navigation. The preference is stored per account. Both layouts use the same
+paginated queries, permissions, forms, and actions; the Old layout remains
+available for comparison until its removal is explicitly approved.
+
+The large-library regression fixture uses 65 puzzles and 40 tags. The previous
+puzzle page rendered all 65 puzzle cards and up to 2,600 tag checkboxes in its
+initial response. The default page now renders 25 puzzle cards (10 in the
+fixture's strict check), no unassigned tag catalog, and no more than 20 tag
+search results per request. The fixture also checks filtering across the full
+library, responsive layout classes, and persisted layout selection.
+
+Portable puzzle imports carry a one-use browser request identifier. Retrying a
+request after the server committed data but failed to render its response
+returns the existing imported puzzle instead of creating a second copy—even
+when **Import as copy** was selected. Import summaries distinguish imported,
+unsupported, and duplicate rows and retain actionable parse errors.
+
 ## Publishing and print output
 
 Publishing tools assemble printable puzzles and text sections into ordered

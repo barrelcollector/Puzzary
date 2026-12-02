@@ -1,7 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Admin - Puzzary{% endblock %}
+{% macro searchable_tag_picker(field_name, selected_tags, legend_text) %}
+  <fieldset class="admin-tag-picker" data-tag-picker data-tag-field="{{ field_name }}">
+    <legend>{{ legend_text }}</legend>
+    <div class="tag-chip-list" data-tag-chips>
+      {% for tag in selected_tags %}<span class="tag-chip" data-tag-id="{{ tag.id }}"><input type="hidden" name="{{ field_name }}" value="{{ tag.id }}"><span>{{ tag.label }}</span><button type="button" class="tag-chip-remove" data-remove-tag aria-label="Remove {{ tag.label }}">×</button></span>{% else %}<small data-empty-tags>No tags assigned.</small>{% endfor %}
+    </div>
+    <button type="button" class="ghost-button" data-open-tag-picker>Add Tag</button>
+    <div class="tag-picker-popover" data-tag-popover hidden>
+      <label>Search tags<input type="search" data-tag-search autocomplete="off" placeholder="Type or tag name"></label>
+      <div class="tag-picker-results" data-tag-results role="listbox"></div>
+      <div class="action-row"><button type="button" class="ghost-button" data-more-tags hidden>More</button><button type="button" class="ghost-button" data-close-tag-picker>Done</button></div>
+    </div>
+  </fieldset>
+{% endmacro %}
 {% block content %}
-<section class="admin-shell">
+<section class="admin-shell admin-layout-{{ admin_layout }}" data-admin-layout="{{ admin_layout }}">
   {% include 'admin_nav.html' %}
 
   <div class="admin-main">
@@ -16,8 +30,8 @@
         </span>{% endif %}
       </section>
       <div class="metric-grid">
-        <a class="metric-card" href="/admin/puzzles"><strong>{{ dashboard_review.counts.total_puzzles }}</strong><span>Total puzzles</span></a>
-        <a class="metric-card" href="/admin/puzzles"><strong>{{ live_puzzles | length }}</strong><span>Live puzzles</span></a>
+        <a class="metric-card" href="/admin/puzzles"><strong>{{ puzzle_totals.all }}</strong><span>Total puzzles</span></a>
+        <a class="metric-card" href="/admin/puzzles"><strong>{{ puzzle_totals.live }}</strong><span>Live puzzles</span></a>
         <a class="metric-card" href="/admin/dictionary"><strong>{{ dashboard_review.counts.total_words }}</strong><span>Dictionary words</span></a>
         <a class="metric-card" href="/admin/word-banks"><strong>{{ all_word_banks | length }}</strong><span>Word banks</span></a>
       </div>
@@ -65,7 +79,7 @@
             <a href="/admin/dictionary"><span>Archived words</span><strong>{{ dashboard_review.counts.archived_words }}</strong></a>
             <a href="/admin/dictionary"><span>Definitions missing clue text</span><strong>{{ dashboard_review.counts.definitions_without_clues }}</strong></a>
             <a href="/admin/word-banks"><span>Archived word banks</span><strong>{{ dashboard_review.counts.archived_banks }}</strong></a>
-            <a href="/admin/puzzles"><span>Archived puzzles</span><strong>{{ archived_puzzles | length }}</strong></a>
+            <a href="/admin/puzzles?status=archived"><span>Archived puzzles</span><strong>{{ puzzle_totals.archived }}</strong></a>
             <a href="/admin/publishing"><span>Auto-archive in 24 hours</span><strong>{{ dashboard_review.counts.auto_archive_soon }}</strong></a>
           </div>
         </article>
@@ -260,6 +274,16 @@
         </span>
       </section>
       {% if request.query_params.get("message") %}<p class="notice">{{ request.query_params.get("message") }}</p>{% endif %}
+      <form class="panel admin-puzzle-filters" method="get" action="/admin/puzzles">
+        <label>Search<input type="search" name="q" value="{{ puzzle_search }}" placeholder="Title, ID, type, theme, or difficulty"></label>
+        <label>Status<select name="status"><option value="any">Any status</option>{% for value in ['published','scheduled','draft','archived'] %}<option value="{{ value }}" {% if puzzle_status_filter == value %}selected{% endif %}>{{ value | title }}</option>{% endfor %}</select></label>
+        <label>Type<select name="puzzle_type"><option value="">All types</option>{% for puzzle_type in all_puzzle_types %}<option value="{{ puzzle_type.slug }}" {% if puzzle_type_filter == puzzle_type.slug %}selected{% endif %}>{{ puzzle_type.label }}</option>{% endfor %}</select></label>
+        <label>Sort<select name="sort"><option value="created_desc" {% if puzzle_sort == 'created_desc' %}selected{% endif %}>Newest</option><option value="created_asc" {% if puzzle_sort == 'created_asc' %}selected{% endif %}>Oldest</option><option value="title_asc" {% if puzzle_sort == 'title_asc' %}selected{% endif %}>Title A–Z</option><option value="title_desc" {% if puzzle_sort == 'title_desc' %}selected{% endif %}>Title Z–A</option></select></label>
+        <label>Per page<select name="page_size">{% for value in [10,25,50,100] %}<option value="{{ value }}" {% if puzzle_page_size == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <button type="submit">Apply</button>
+        <a class="ghost-button" href="/admin/puzzles">Clear</a>
+        <span class="muted">{{ puzzle_total }} matching puzzle{% if puzzle_total != 1 %}s{% endif %}</span>
+      </form>
       {% if new_guest_link %}
         <section class="panel notice" data-new-guest-link>
           <h2>Guest link created</h2>
@@ -271,6 +295,7 @@
       <section class="admin-grid two">
         <form class="panel" method="post" action="/admin/puzzles/import" enctype="multipart/form-data">
           <h2>Import Puzzle</h2>
+          <input type="hidden" name="import_request_id" value="{{ puzzle_import_request_id }}">
           <p class="muted">Import a portable Puzzary puzzle or bundle from another Puzzary server, GitHub, Pastebin, uploaded JSON, or pasted JSON.</p>
           <label>Source URL <input name="source_url" type="url" placeholder="https://puzzary.example.com/api/puzzles/export"></label>
           <label>Source API token <input name="source_api_token" type="password" autocomplete="off" placeholder="Only needed for private Puzzary sources"></label>
@@ -305,7 +330,7 @@
                 <div class="metric-card"><strong>{{ puzzle_import_result.unsupported }}</strong><span>Unsupported</span></div>
               </div>
               <div class="list compact">
-                {% for item in puzzle_import_result.items %}
+                {% for item in puzzle_import_result['items'] %}
                   <div class="row">
                     <span>
                       <strong>{{ item.title }}</strong>
@@ -337,6 +362,7 @@
               {% endif %}
             </div>
             {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<form class="inline-form" method="post" action="/admin/puzzles/{{ puzzle.id }}/metadata">
+              <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
               <label>
                 Category
                 <select name="category_id">
@@ -346,16 +372,7 @@
                   {% endfor %}
                 </select>
               </label>
-              <fieldset>
-                <legend>Tags</legend>
-                <div class="check-list">
-                  {% for tag in assignable_tags %}
-                    <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}" {% if tag in puzzle.tags %}checked{% endif %}>{{ tag.label }}</label>
-                  {% else %}
-                    <small>No tags yet.</small>
-                  {% endfor %}
-                </div>
-              </fieldset>
+              {{ searchable_tag_picker('tag_ids', puzzle.tags, 'Tags') }}
               {% if can_owned(current_user,'puzzles','schedule',puzzle.created_by_id) %}<label>
                 Auto-archive
                 <input type="datetime-local" name="auto_archive_at" value="{{ local_datetime_value(puzzle.auto_archive_at) }}">
@@ -441,6 +458,14 @@
           <p class="muted">No puzzles yet.</p>
         {% endfor %}
       </div>
+      {% if puzzle_page > 1 or puzzle_has_more %}
+      <nav class="pagination" aria-label="Puzzle pages">
+        {% set puzzle_query = 'q=' ~ (puzzle_search | urlencode) ~ '&status=' ~ (puzzle_status_filter | urlencode) ~ '&puzzle_type=' ~ (puzzle_type_filter | urlencode) ~ '&sort=' ~ (puzzle_sort | urlencode) ~ '&page_size=' ~ puzzle_page_size %}
+        {% if puzzle_page > 1 %}<a class="ghost-button" href="/admin/puzzles?{{ puzzle_query }}&page={{ puzzle_page - 1 }}">Previous</a>{% endif %}
+        <span>Page {{ puzzle_page }} of {{ ((puzzle_total + puzzle_page_size - 1) // puzzle_page_size) or 1 }}</span>
+        {% if puzzle_has_more %}<a class="ghost-button" href="/admin/puzzles?{{ puzzle_query }}&page={{ puzzle_page + 1 }}">Next</a>{% endif %}
+      </nav>
+      {% endif %}
     {% endif %}
 
     {% if section == "puzzle_edit" %}
@@ -634,17 +659,10 @@
             Puzzle theme
             <input name="theme" value="general" placeholder="General">
           </label>
-          <fieldset data-source-group="word_bank">
-            <legend>Exclude words with tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="excluded_tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
+          <div data-source-group="word_bank">
+            {{ searchable_tag_picker('excluded_tag_ids', [], 'Exclude words with tags') }}
             <p class="muted">Archived and banned words are always skipped.</p>
-          </fieldset>
+          </div>
         </section>
 
         <section class="wizard-panel is-hidden" data-wizard-step>
@@ -714,16 +732,7 @@
               {% endfor %}
             </select>
           </label>
-          <fieldset>
-            <legend>Tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', [], 'Tags') }}
         </section>
 
         <section class="wizard-panel is-hidden" data-wizard-step>
@@ -767,16 +776,7 @@
             </select>
           </label>
           <label>Description <textarea name="description" rows="2"></textarea></label>
-          <fieldset>
-            <legend>Tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', [], 'Tags') }}
           <p class="muted">Manual banks use selected dictionary words. Automatic banks pull words or definitions matching the bank tags.</p>
           <button type="submit">Add Word Bank</button>
         </form>
@@ -842,16 +842,7 @@
               {% endfor %}
             </select>
           </label>
-          <fieldset>
-            <legend>Tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}" {% if tag in bank.tags %}checked{% endif %}>{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', bank.tags, 'Tags') }}
           <label>Description <textarea name="description" rows="3">{{ bank.description }}</textarea></label>
           <input type="hidden" name="words" value="">
           <div class="action-row">
@@ -947,16 +938,7 @@
           <label>Display text <input name="display_text" autocomplete="off"></label>
           <label>Clue <textarea name="clue" rows="2"></textarea></label>
           <label>Part of speech <input name="part_of_speech" autocomplete="off" placeholder="noun"></label>
-          <fieldset>
-            <legend>Tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', [], 'Tags') }}
           <label>Properties / notes <textarea name="properties" rows="3"></textarea></label>
           <button type="submit">Save Word</button>
         </form>
@@ -975,16 +957,7 @@
           <label>Source label <input name="source_label" placeholder="Shared household dictionary"></label>
           <label>Source API token <input name="source_api_token" type="password" autocomplete="off" placeholder="Only needed for private Puzzary feeds"></label>
           <label>Maximum words <input name="max_items" type="number" min="1" max="5000" value="500"></label>
-          <fieldset>
-            <legend>Apply tags to imported words and definitions</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', [], 'Apply tags to imported words and definitions') }}
           <label>Import mode
             <select name="dry_run">
               <option value="true" selected>Review only</option>
@@ -1147,16 +1120,7 @@
                 <label>Clues <textarea name="clue_tag" rows="4" placeholder="One full clue per line">{{ definition_clue_lines(definition) }}</textarea><small>Full-length clues are preserved; short clues are also indexed as tags.</small></label>
                 <label>Example <textarea name="example" rows="2">{{ definition.example }}</textarea></label>
                 <label>Order <input name="position" type="number" value="{{ definition.position }}"></label>
-                <fieldset>
-                  <legend>Definition tags</legend>
-                  <div class="check-list">
-                    {% for tag in assignable_tags %}
-                      <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}" {% if tag in definition.tags %}checked{% endif %}>{{ tag.label }}</label>
-                    {% else %}
-                      <small>No tags yet.</small>
-                    {% endfor %}
-                  </div>
-                </fieldset>
+                {{ searchable_tag_picker('tag_ids', definition.tags, 'Definition tags') }}
                 <div class="action-row">
                   <button type="submit">Save Definition</button>
                   {% if definition.archived_at %}
@@ -1177,16 +1141,7 @@
             <label>Part of Speech tag <input name="part_of_speech_tag" value="{{ selected_word.part_of_speech }}" placeholder="Noun"></label>
             <label>Clues <textarea name="clue_tag" rows="3" placeholder="One clue per line"></textarea></label>
             <label>Example <textarea name="example" rows="2"></textarea></label>
-            <fieldset>
-              <legend>Definition tags</legend>
-              <div class="check-list">
-                {% for tag in assignable_tags %}
-                  <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}">{{ tag.label }}</label>
-                {% else %}
-                  <small>No tags yet.</small>
-                {% endfor %}
-              </div>
-            </fieldset>
+            {{ searchable_tag_picker('tag_ids', [], 'Definition tags') }}
             <button type="submit">Add Definition</button>
           </form>
           <h2>Word Banks</h2>
@@ -1205,16 +1160,7 @@
           <label>Display text <input name="display_text" value="{{ selected_word.display_text }}" required></label>
           <label>Clue <textarea name="clue" rows="3">{{ selected_word.clue }}</textarea></label>
           <label>Part of speech <input name="part_of_speech" value="{{ selected_word.part_of_speech }}"></label>
-          <fieldset>
-            <legend>Tags</legend>
-            <div class="check-list">
-              {% for tag in assignable_tags %}
-                <label><input type="checkbox" name="tag_ids" value="{{ tag.id }}" {% if tag in selected_word.tags %}checked{% endif %}>{{ tag.label }}</label>
-              {% else %}
-                <small>No tags yet.</small>
-              {% endfor %}
-            </div>
-          </fieldset>
+          {{ searchable_tag_picker('tag_ids', selected_word.tags, 'Tags') }}
           <label>Properties / notes <textarea name="properties" rows="5">{{ selected_word.properties.notes | default('') }}</textarea></label>
           <div class="action-row">
             <button type="submit">Save Word</button>
@@ -1552,10 +1498,10 @@
                 <form method="post" action="/admin/plugins/{{ plugin.slug }}/settings" class="stacked-form">
                   {% for field in plugin.installed.settings %}
                     <label>{{ field.label }}{% if field.required %} *{% endif %}
-                    {% if field.type == "textarea" %}<textarea name="{{ field.name }}">{{ plugin.installed.configuration.values[field.name] }}</textarea>
-                    {% elif field.type == "select" %}<select name="{{ field.name }}">{% for option in field.options %}<option value="{{ option }}"{% if plugin.installed.configuration.values[field.name] == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
-                    {% elif field.type == "checkbox" %}<input type="checkbox" name="{{ field.name }}" value="true"{% if plugin.installed.configuration.values[field.name] %} checked{% endif %}>
-                    {% else %}<input type="{{ 'password' if field.type == 'secret' else 'number' if field.type == 'number' else 'text' }}" name="{{ field.name }}" value="{{ '' if field.type == 'secret' else plugin.installed.configuration.values[field.name] }}"{% if field.type == 'secret' and plugin.installed.configuration.secret_configured[field.name] %} placeholder="Configured — leave blank to keep"{% endif %}>{% endif %}
+                    {% if field.type == "textarea" %}<textarea name="{{ field.name }}">{{ plugin.installed.configuration['values'][field.name] }}</textarea>
+                    {% elif field.type == "select" %}<select name="{{ field.name }}">{% for option in field.options %}<option value="{{ option }}"{% if plugin.installed.configuration['values'][field.name] == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+                    {% elif field.type == "checkbox" %}<input type="checkbox" name="{{ field.name }}" value="true"{% if plugin.installed.configuration['values'][field.name] %} checked{% endif %}>
+                    {% else %}<input type="{{ 'password' if field.type == 'secret' else 'number' if field.type == 'number' else 'text' }}" name="{{ field.name }}" value="{{ '' if field.type == 'secret' else plugin.installed.configuration['values'][field.name] }}"{% if field.type == 'secret' and plugin.installed.configuration.secret_configured[field.name] %} placeholder="Configured — leave blank to keep"{% endif %}>{% endif %}
                     {% if field.help %}<small class="muted">{{ field.help }}</small>{% endif %}</label>
                   {% endfor %}
                   <button type="submit" class="ghost-button">Save Settings</button>
@@ -1598,10 +1544,10 @@
                 <form method="post" action="/admin/plugins/{{ plugin.slug }}/settings" class="stacked-form">
                   {% for field in plugin.settings %}
                     <label>{{ field.label }}{% if field.required %} *{% endif %}
-                    {% if field.type == "textarea" %}<textarea name="{{ field.name }}">{{ plugin.configuration.values[field.name] }}</textarea>
-                    {% elif field.type == "select" %}<select name="{{ field.name }}">{% for option in field.options %}<option value="{{ option }}"{% if plugin.configuration.values[field.name] == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
-                    {% elif field.type == "checkbox" %}<input type="checkbox" name="{{ field.name }}" value="true"{% if plugin.configuration.values[field.name] %} checked{% endif %}>
-                    {% else %}<input type="{{ 'password' if field.type == 'secret' else 'number' if field.type == 'number' else 'text' }}" name="{{ field.name }}" value="{{ '' if field.type == 'secret' else plugin.configuration.values[field.name] }}"{% if field.type == 'secret' and plugin.configuration.secret_configured[field.name] %} placeholder="Configured — leave blank to keep"{% endif %}>{% endif %}
+                    {% if field.type == "textarea" %}<textarea name="{{ field.name }}">{{ plugin.configuration['values'][field.name] }}</textarea>
+                    {% elif field.type == "select" %}<select name="{{ field.name }}">{% for option in field.options %}<option value="{{ option }}"{% if plugin.configuration['values'][field.name] == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+                    {% elif field.type == "checkbox" %}<input type="checkbox" name="{{ field.name }}" value="true"{% if plugin.configuration['values'][field.name] %} checked{% endif %}>
+                    {% else %}<input type="{{ 'password' if field.type == 'secret' else 'number' if field.type == 'number' else 'text' }}" name="{{ field.name }}" value="{{ '' if field.type == 'secret' else plugin.configuration['values'][field.name] }}"{% if field.type == 'secret' and plugin.configuration.secret_configured[field.name] %} placeholder="Configured — leave blank to keep"{% endif %}>{% endif %}
                     {% if field.help %}<small class="muted">{{ field.help }}</small>{% endif %}</label>
                   {% endfor %}
                   <button type="submit" class="ghost-button">Save Settings</button>
@@ -1889,6 +1835,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
+  <script src="/static/admin-layout.js?v=1"></script>
   <script src="/static/generation-form.js?v=14"></script>
   <script src="/static/publication-schedule.js?v=1"></script>
   {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
@@ -1896,4 +1843,5 @@
   <script src="/static/completion-message.js?v=1"></script>
   {% if section == "word_bank_detail" %}<script src="/static/word-bank-picker.js?v=1"></script>{% endif %}
   {% if section == "publishing" %}<script src="/static/publishing.js?v=1"></script>{% endif %}
+  <script src="/static/admin-tag-picker.js?v=2"></script>
 {% endblock %}

@@ -62,17 +62,21 @@ class GroupOptions(BaseModel):
     password: str = Field(default='', max_length=128)
     remove_password: bool = False
     public_lobby: bool = False
+    join_locked: bool = False
+    edits_paused: bool = False
     puzzle_options: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
 class Join(BaseModel):
     code: str = Field(min_length=1, max_length=26)
+    spectator: bool = False
 
 
 class GuestJoin(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     password: str = Field(default='', max_length=128)
     puzzle_password: str = Field(default='', max_length=128)
+    spectator: bool = False
 
 
 class MoveGroup(BaseModel):
@@ -158,7 +162,7 @@ def public_lobby_items(db, q='', puzzle_type='', available='any', password='any'
     query = q.strip().casefold()[:160]
     valid_types = {item.slug for item in list_puzzle_types()}
     selected_type = puzzle_type if puzzle_type in valid_types else ''
-    available = available if available in {'any', 'open', 'full'} else 'any'
+    available = available if available in {'any', 'open', 'full', 'locked'} else 'any'
     password = password if password in {'any', 'required', 'not_required'} else 'any'
     sort = sort if sort in {'recent', 'newest', 'players'} else 'recent'
     active = (select(GroupMember.group_id, func.count().label('count'))
@@ -193,7 +197,11 @@ def public_lobby_items(db, q='', puzzle_type='', available='any', password='any'
             continue
         limit = group.participant_limit or SERVER_LIMIT
         full = int(active_count) >= limit
-        if (available == 'open' and full) or (available == 'full' and not full):
+        locked = bool(group.join_locked)
+        unavailable = full or locked
+        if ((available == 'open' and unavailable)
+                or (available == 'full' and not full)
+                or (available == 'locked' and not locked)):
             continue
         protected = bool(group.password_hash)
         if (password == 'required' and not protected) or (password == 'not_required' and protected):
@@ -213,9 +221,9 @@ def public_lobby_items(db, q='', puzzle_type='', available='any', password='any'
             'password_protected': protected,
             'puzzle_password_protected': bool(puzzle.access_password_hash),
             'guest_allowed': bool(group.allow_guests and host.can('groups.guests')),
-            'joinable': not full,
-            'status': 'full' if full else 'in_progress' if in_progress else 'open',
-            'status_label': 'Full' if full else 'In progress - late joining allowed' if in_progress else 'Open for joining',
+            'joinable': not unavailable,
+            'status': 'full' if full else 'locked' if locked else 'in_progress' if in_progress else 'open',
+            'status_label': 'Full' if full else 'Joining locked by host' if locked else 'In progress - late joining allowed' if in_progress else 'Open for joining',
             'created_at': utc(group.created_at).isoformat(),
             'activity_at': activity_at.isoformat(),
         })
@@ -225,6 +233,25 @@ def public_lobby_items(db, q='', puzzle_type='', available='any', password='any'
 
 def can_manage_group(user, group):
     return not getattr(user, 'is_guest', False) and (user.can('groups.manage_any') or (user.id == group.host_id and user.can('groups.moderate')))
+
+
+def settings_result(db, group, user):
+    """Return full state to participants and a non-sensitive receipt to global moderators."""
+    member = db.scalar(select(GroupMember).where(
+        GroupMember.group_id == group.id, GroupMember.user_id == user.id,
+    ))
+    if member and member.status == 'active':
+        return snapshot(db, group, user)
+    return {
+        'id': group.id, 'revision': group.revision,
+        'participant_limit': group.participant_limit,
+        'approval_required': group.approval_required,
+        'allow_guests': guests_allowed(db, group),
+        'password_protected': bool(group.password_hash),
+        'public_lobby': bool(group.public_lobby),
+        'join_locked': bool(group.join_locked),
+        'edits_paused': bool(group.edits_paused),
+    }
 
 
 def require_group_user(request, db, group):
@@ -246,6 +273,8 @@ def require_group_user(request, db, group):
         guest_access_allowed = bool(host and host.can('groups.guests'))
     if not token and guest_access_allowed and not group.password_hash:
         if share_user is not None:
+            if group.join_locked:
+                raise HTTPException(409, 'This Group Solve is not accepting new participants')
             existing = db.execute(select(GroupMember, User).outerjoin(User, GroupMember.user_id == User.id)
                                   .where(GroupMember.group_id == group.id)).all()
             if len(existing) >= 200:
@@ -262,6 +291,7 @@ def require_group_user(request, db, group):
                 group_id=group.id,
                 guest_name=name,
                 guest_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                role='player',
                 status='pending' if group.approval_required else 'active',
                 seen_at=now(),
             )
@@ -300,7 +330,7 @@ class Action(BaseModel):
 
 class MemberControl(BaseModel):
     user_id: int
-    action: Literal['approve', 'remove']
+    action: Literal['approve', 'kick', 'remove', 'player', 'spectator']
 
 
 class HostTransfer(BaseModel):
@@ -333,6 +363,7 @@ def presence_members(db, group, user):
         fresh = online and now().timestamp() - value.get('updated_at', 0) < 4
         result.append({'user_id': participant_id(member), 'name': account.display_name if account else member.guest_name,
                        'guest': account is None, 'status': member.status,
+                       'role': member.role or 'player',
                        'color': participant_color(color_index), 'marker': color_index + 1,
                        'online': online, 'focus': member.focus if online else '',
                        'presence': value if fresh and member.status == 'active' else {}})
@@ -361,7 +392,8 @@ def host_candidates(db, group, *, connected_only=True, exclude_user_ids=()):
     cutoff = now() - timedelta(seconds=MEMBER_ONLINE_SECONDS)
     rows = db.execute(
         select(GroupMember, User).join(User, GroupMember.user_id == User.id)
-        .where(GroupMember.group_id == group.id, GroupMember.status == 'active')
+        .where(GroupMember.group_id == group.id, GroupMember.status == 'active',
+               GroupMember.role == 'player')
         .order_by(GroupMember.id)
     ).all()
     excluded = set(exclude_user_ids)
@@ -413,8 +445,26 @@ def writable(group):
 
 def collaboration_context(db, group):
     return {'participants': [participant_id(m) for m in db.scalars(
-        select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.status == 'active')
+        select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.status == 'active',
+                                  GroupMember.role == 'player')
         .order_by(GroupMember.id))]}
+
+
+def record_moderation_event(db, group, user, target: str, changes: dict[str, str]) -> None:
+    """Persist a public, solution-free audit event for a host moderation action."""
+    group.revision += 1
+    db.add(GroupAction(
+        group_id=group.id,
+        action_id=str(uuid.uuid4()),
+        user_id=None if getattr(user, 'is_guest', False) else user.id,
+        guest_member_id=-user.id if getattr(user, 'is_guest', False) else None,
+        revision=group.revision,
+        kind='moderation',
+        target=target[:80],
+        changes={str(key)[:80]: str(value)[:80] for key, value in changes.items()},
+        contributions=[],
+        created_at=now(),
+    ))
 
 
 def configure_collaboration(plugin, state, options, solution):
@@ -518,6 +568,7 @@ def snapshot(db, group, user):
     player_penalties = public_state.pop('player_penalties', {})
     if has_player_penalties and isinstance(player_penalties, dict):
         public_state['current_penalty'] = player_penalties.get(str(user.id), {})
+    current_member = member_for(db, group, user, active=False)
     return {'id': group.id, 'code': group.code, 'puzzle_id': group.puzzle_id,
             'host_id': group.host_id, 'user_id': user.id, 'revision': group.revision,
             'puzzle_epoch': group.puzzle_started_revision,
@@ -532,6 +583,9 @@ def snapshot(db, group, user):
             'allow_guests': guests_allowed(db, group),
             'password_protected': bool(group.password_hash),
             'public_lobby': bool(group.public_lobby),
+            'join_locked': bool(group.join_locked),
+            'edits_paused': bool(group.edits_paused),
+            'role': current_member.role or 'player',
             'can_allow_guests': can_manage_group(user, group) and user.can('groups.guests'),
             'can_moderate': can_manage_group(user,group),
             'can_transfer_host': can_manage_group(user, group),
@@ -587,12 +641,15 @@ def join_group(payload: Join, request: Request, db: Session = Depends(get_db)):
     member = db.scalar(select(GroupMember).where(GroupMember.group_id == group.id, member_identity(user)))
     if member and member.status == 'removed': raise HTTPException(403, 'You were removed from this session')
     if member and member.status == 'active': return snapshot(db, group, user)
+    if group.join_locked and user.id != group.host_id and not can_manage_group(user, group):
+        raise HTTPException(409, 'This Group Solve is not accepting new participants')
     writable(group)
     active = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group.id, GroupMember.status == 'active'))
     if active >= (group.participant_limit or SERVER_LIMIT): raise HTTPException(409, 'Participant limit reached')
     if not member:
         member = GroupMember(group_id=group.id, user_id=user.id)
         db.add(member)
+    member.role = 'spectator' if payload.spectator else 'player'
     member.status = 'pending' if group.approval_required and user.id != group.host_id else 'active'
     member.seen_at = now()
     host_change = maybe_transfer_disconnected_host(db, group)
@@ -607,6 +664,8 @@ def join_guest(group_id: str, payload: GuestJoin, request: Request, db: Session 
     writable(group)
     if not guests_allowed(db, group):
         raise HTTPException(403, 'Guest access is disabled for this group')
+    if group.join_locked:
+        raise HTTPException(409, 'This Group Solve is not accepting new participants')
     if core().current_user(request, db):
         raise HTTPException(400, 'Signed-in players should join with their account')
     core().require_puzzle_access(request, db.get(Puzzle, group.puzzle_id), payload.puzzle_password)
@@ -634,6 +693,7 @@ def join_guest(group_id: str, payload: GuestJoin, request: Request, db: Session 
     token = secrets.token_urlsafe(32)
     member = GroupMember(group_id=group.id, guest_name=name,
                          guest_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                         role='spectator' if payload.spectator else 'player',
                          status='pending' if group.approval_required else 'active', seen_at=now())
     db.add(member)
     db.commit()
@@ -679,6 +739,10 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
     group = group_for(db, group_id, True)
     user = require_group_user(request, db, group)
     member = member_for(db, group, user); writable(group)
+    if member.role == 'spectator':
+        raise HTTPException(403, 'Spectators cannot change shared puzzle progress')
+    if group.edits_paused:
+        raise HTTPException(409, 'Shared puzzle edits are paused by the host')
     member.seen_at = now()
     host_change = maybe_transfer_disconnected_host(db, group)
     if host_change and group.closed:
@@ -772,10 +836,22 @@ def manage_member(group_id: str, payload: MemberControl, request: Request, db: S
         if member.status != 'pending': raise HTTPException(400, 'No pending request')
         if active >= (group.participant_limit or SERVER_LIMIT): raise HTTPException(409, 'Participant limit reached')
         member.status = 'active'
-    else: member.status = 'removed'
+        record_moderation_event(db, group, user, str(payload.user_id), {'action': 'approved', 'role': member.role})
+    elif payload.action in {'kick', 'remove'}:
+        member.status = 'removed' if payload.action == 'remove' else 'left'
+        member.focus = ''; member.presence = None; member.seen_at = None
+        record_moderation_event(db, group, user, str(payload.user_id), {
+            'action': 'removed' if payload.action == 'remove' else 'kicked',
+            'rejoin_blocked': payload.action == 'remove',
+        })
+    else:
+        if member.status != 'active':
+            raise HTTPException(409, 'Only active participants can change roles')
+        member.role = payload.action
+        record_moderation_event(db, group, user, str(payload.user_id), {'action': 'role', 'role': payload.action})
     db.commit()
     publish_state_change(group.id)
-    return snapshot(db, group, user)
+    return settings_result(db, group, user)
 
 
 @router.post('/api/groups/{group_id}/host')
@@ -797,7 +873,7 @@ def transfer_host(group_id: str, payload: HostTransfer, request: Request, db: Se
     change_host(group, member, reason='voluntary')
     db.commit()
     publish_state_change(group.id)
-    return snapshot(db, group, user)
+    return settings_result(db, group, user)
 
 
 @router.post('/api/groups/{group_id}/leave')
@@ -821,7 +897,7 @@ def close_group(group_id: str, request: Request, db: Session = Depends(get_db)):
     if not can_manage_group(user, group): raise HTTPException(403, 'Group moderation permission required')
     group.closed = True; db.commit()
     publish_state_change(group.id)
-    return snapshot(db, group, user)
+    return settings_result(db, group, user)
 
 
 @router.post('/api/groups/{group_id}/settings')
@@ -834,7 +910,14 @@ def group_settings(group_id: str, payload: GroupOptions, request: Request, db: S
     active = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group.id, GroupMember.status == 'active'))
     if payload.participant_limit and payload.participant_limit < active: raise HTTPException(409, 'Limit is below current participant count')
     group.participant_limit = payload.participant_limit; group.approval_required = payload.approval_required
+    moderation_changes = {}
+    if group.join_locked != payload.join_locked:
+        moderation_changes['joining'] = 'locked' if payload.join_locked else 'unlocked'
+    if group.edits_paused != payload.edits_paused:
+        moderation_changes['edits'] = 'paused' if payload.edits_paused else 'resumed'
     group.public_lobby = payload.public_lobby
+    group.join_locked = payload.join_locked
+    group.edits_paused = payload.edits_paused
     group.allow_guests = payload.allow_guests
     update_group_password(group, payload.password, payload.remove_password)
     if not group.allow_guests:
@@ -852,9 +935,11 @@ def group_settings(group_id: str, payload: GroupOptions, request: Request, db: S
         group.revision += 1
         group.puzzle_started_revision = group.revision
         group.cell_versions = {k: group.revision for k in set(previous.get('answers', {})) | set(group.state.get('answers', {}))}
+    if moderation_changes:
+        record_moderation_event(db, group, user, 'session', moderation_changes)
     db.commit()
     publish_state_change(group.id)
-    return snapshot(db, group, user)
+    return settings_result(db, group, user)
 
 
 @router.get('/api/groups/{group_id}/puzzles')

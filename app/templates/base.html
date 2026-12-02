@@ -36,7 +36,7 @@
       <span class="topbar-spacer"></span>
       <button type="button" class="topbar-menu-toggle ghost-button" aria-expanded="false" aria-controls="primary-navigation" data-navigation-toggle hidden><span aria-hidden="true">☰</span><span>Menu</span></button>
       <nav class="topbar-menu" id="primary-navigation" aria-label="Primary" data-navigation-menu>
-        <button type="button" class="nav-link pwa-install" data-pwa-install hidden>Install app</button>
+        {% if not current_user or not current_user.is_guest %}<button type="button" class="nav-link pwa-install" data-pwa-install hidden>Install app</button>{% endif %}
         {% if not current_user or not current_user.is_guest %}<a class="nav-link" href="/groups">Group Solve</a>{% endif %}
         {% if current_user and current_user.is_guest %}
           <span class="user-pill">{{ current_user.display_name }} (guest)</span>

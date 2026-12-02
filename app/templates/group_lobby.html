@@ -22,6 +22,7 @@
         <option value="any" {% if filters.available == 'any' %}selected{% endif %}>Any</option>
         <option value="open" {% if filters.available == 'open' %}selected{% endif %}>Available slots</option>
         <option value="full" {% if filters.available == 'full' %}selected{% endif %}>Full</option>
+        <option value="locked" {% if filters.available == 'locked' %}selected{% endif %}>Joining locked</option>
       </select>
     </label>
     <label>Guest password

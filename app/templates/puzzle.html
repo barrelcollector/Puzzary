@@ -11,7 +11,7 @@
     {% if not current_user.is_guest %}
     <a class="ghost-link" href="{{ return_to | default('/library') }}">Back to Library</a>
     {% if puzzle_type_definition and puzzle_type_definition.supports_print and not puzzle_type_definition.digital_only %}
-      <a class="button-link" href="/puzzles/{{ puzzle.id }}/print">Print</a>
+      <a class="button-link" data-puzzle-print-link href="/puzzles/{{ puzzle.id }}/print{% if group_id %}?group={{ group_id | urlencode }}{% endif %}">Print</a>
     {% endif %}
     {% if offline_eligible %}
       <button type="button" class="ghost-button compact-button" data-offline-download data-puzzle-id="{{ puzzle.id }}">Available offline</button>
@@ -197,4 +197,5 @@
 <script src="/static/puzzle-focus.js?v=1"></script>
 {% if offline_eligible %}<script src="/static/offline-puzzles.js?v=2"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
+{% if puzzle_type_definition and puzzle_type_definition.supports_current_print %}<script src="/static/puzzle-print.js?v=1"></script>{% endif %}
 {% endblock %}
