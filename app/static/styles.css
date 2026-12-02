@@ -3396,8 +3396,9 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
 
 .admin-layout-new .admin-main { display:grid; gap:16px; }
 .admin-layout-new .puzzle-head { margin-bottom:0; }
-.admin-layout-new .admin-puzzle { grid-template-columns:minmax(190px,.7fr) minmax(0,2fr); align-items:start; }
-.admin-layout-new .admin-puzzle > .inline-form { grid-template-columns:repeat(2,minmax(180px,1fr)); align-items:start; }
+.admin-layout-new .admin-puzzle { grid-template-columns:minmax(0,1fr); align-items:start; }
+.admin-layout-new .admin-puzzle > .inline-form { grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); align-items:start; }
+.admin-layout-new .admin-puzzle > .inline-form > * { min-width:0; overflow-wrap:anywhere; }
 .admin-layout-new .admin-puzzle > .inline-form > fieldset,
 .admin-layout-new .admin-puzzle > .inline-form > .notice,
 .admin-layout-new .admin-puzzle > .inline-form > button { grid-column:1/-1; }
@@ -3406,7 +3407,6 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
 
 @media (max-width: 1100px) {
   .admin-puzzle-filters { grid-template-columns:repeat(3,minmax(140px,1fr)); }
-  .admin-layout-new .admin-puzzle { grid-template-columns:minmax(0,1fr); }
 }
 @media (max-width: 700px) {
   .admin-puzzle-filters,.admin-layout-new .admin-puzzle > .inline-form { grid-template-columns:minmax(0,1fr); }
