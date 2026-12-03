@@ -10,6 +10,7 @@
   <meta name="theme-color" content="{{ appearance.tokens.bg if appearance.tokens else '#0d3b36' }}">
   {% endif %}
   <title>{% block title %}{{ instance_name }}{% endblock %}</title>
+  {% include "social_metadata.html" %}
   <link rel="icon" href="/static/brand/favicon.ico?v=1" sizes="any">
   <link rel="icon" href="/static/brand/puzzary-mark.svg?v=1" type="image/svg+xml">
   <link rel="icon" href="/static/brand/puzzary-32.png?v=1" type="image/png" sizes="32x32">

@@ -20,6 +20,7 @@ import unicodedata
 from collections import deque
 from copy import deepcopy
 from email.message import EmailMessage
+from functools import partial
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,7 +31,7 @@ from types import SimpleNamespace
 import qrcode
 from qrcode.image.pure import PyPNGImage
 from qrcode.image.svg import SvgPathImage
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -182,6 +183,7 @@ from app.oidc import (
     validate_backchannel_logout,
 )
 from app.version import __version__
+from app.social_previews import PREVIEW_HEADERS, SocialPreview, puzzle_artwork, render_card
 
 
 DEFAULT_APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8790").rstrip("/")
@@ -223,7 +225,10 @@ async def redact_legacy_password_setup_query(request: Request, call_next):
     return response
 
 
-templates = Jinja2Templates(directory=str(BASE_DIR / "templates"), context_processors=[appearance_template_context])
+templates = Jinja2Templates(
+    directory=str(BASE_DIR / "templates"),
+    context_processors=[partial(appearance_template_context, default_base_url=DEFAULT_APP_BASE_URL)],
+)
 templates.env.loader = ChoiceLoader([
     FileSystemLoader(str(path)) for path in plugin_template_directories()
 ] + [templates.env.loader])
@@ -6599,6 +6604,7 @@ def admin_update_series(
     description: str = Form(""),
     require_previous: bool = Form(False),
     group_progression: str = Form("shared"),
+    public_share_preview: bool | None = Form(None),
     db: Session = Depends(get_db),
 ):
     user = require_admin_user(request, db)
@@ -6613,6 +6619,9 @@ def admin_update_series(
     series.description = description.strip()[:2000]
     series.require_previous = require_previous
     series.group_progression = group_progression
+    if public_share_preview is not None:
+        require_owned(user, "puzzles", "publish", series.created_by_id)
+        series.public_share_preview = public_share_preview
     audit(db, user, "puzzle_series", series.id, "series.updated", before, {
         "title": series.title, "require_previous": require_previous, "group_progression": group_progression,
     })
@@ -8151,6 +8160,7 @@ async def admin_update_puzzle_metadata(
     access_password: str = Form(""),
     remove_access_password: bool = Form(False),
     offline_allowed: bool = Form(True),
+    public_share_preview: bool | None = Form(None),
     return_to: str = Form("/admin/puzzles"),
     db: Session = Depends(get_db),
 ):
@@ -8161,6 +8171,9 @@ async def admin_update_puzzle_metadata(
     form = await request.form()
     if puzzle is not None:
         require_owned(user, 'puzzles', 'metadata', puzzle.created_by_id)
+        if public_share_preview is not None:
+            require_owned(user, "puzzles", "publish", puzzle.created_by_id)
+            puzzle.public_share_preview = public_share_preview
         puzzle.category_id = category_id or None
         puzzle.tags = db.scalars(select(PuzzleTag).where(PuzzleTag.id.in_(tag_ids))).all() if tag_ids else []
         try:
@@ -9014,6 +9027,121 @@ def offline_puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(
     return response
 
 
+def share_preview_path(request: Request, kind: str, item_id: str) -> str:
+    root = request.scope.get("root_path", "").rstrip("/")
+    return f"{root}/{kind}/{quote(item_id, safe='')}/share"
+
+
+def puzzle_share_available(puzzle: Puzzle | None) -> bool:
+    if (
+        puzzle is None
+        or not puzzle.public_share_preview
+        or not puzzle_is_published(puzzle)
+        or puzzle_is_unlisted(puzzle)
+        or puzzle.access_password_hash
+    ):
+        return False
+    archive_at = normalize_publish_at(puzzle.auto_archive_at)
+    if archive_at is not None and archive_at <= utcnow():
+        return False
+    return not any(
+        membership.series.archived_at is None
+        and membership.series.require_previous
+        and any(
+            (entry.position, entry.id) < (membership.position, membership.id)
+            and (series_entry_available(entry) or puzzle_is_scheduled(entry.puzzle))
+            for entry in membership.series.entries
+        )
+        for membership in puzzle.series_entries
+    )
+
+
+def series_share_available(series: PuzzleSeries | None) -> bool:
+    return series is not None and series.public_share_preview and series.archived_at is None
+
+
+def public_share_preview(request: Request, db: Session, kind: str, item) -> SocialPreview | None:
+    if kind == "puzzles":
+        if not puzzle_share_available(item):
+            return None
+        module = get_puzzle_type(item.puzzle_type)
+        label = module.label if module else item.puzzle_type.replace("_", " ").title()
+        description = f"{label} puzzle on Puzzary."
+        artwork = puzzle_artwork(module.social_preview_artwork, public_play_payload(item)) if (
+            module and module.social_preview_artwork
+        ) else None
+    else:
+        if not series_share_available(item):
+            return None
+        description = item.description.strip()[:300] or "A puzzle series on Puzzary."
+        artwork = None
+    url = app_base_url(db) + share_preview_path(request, kind, item.id)
+    return SocialPreview(item.title, description, url, artwork)
+
+
+@app.get("/puzzles/{item_id}/share", response_class=HTMLResponse)
+@app.get("/series/{item_id}/share", response_class=HTMLResponse)
+def public_share_page(item_id: str, request: Request, db: Session = Depends(get_db)):
+    return share_response(item_id, request, db)
+
+
+@app.get("/puzzles/{item_id}/share/card.png", response_class=Response, responses={200: {"content": {"image/png": {}}}})
+@app.get("/series/{item_id}/share/card.png", response_class=Response, responses={200: {"content": {"image/png": {}}}})
+def public_share_card(item_id: str, request: Request, db: Session = Depends(get_db)):
+    return share_response(item_id, request, db, card=True)
+
+
+@app.put("/api/puzzles/{item_id}/share-preview")
+@app.put("/api/series/{item_id}/share-preview")
+def api_set_public_share_preview(
+    item_id: str, request: Request, enabled: bool = Body(embed=True), db: Session = Depends(get_db),
+):
+    user = require_admin_api(request, db)
+    is_series = request.scope["route"].path.startswith("/api/series/")
+    item = db.get(PuzzleSeries if is_series else Puzzle, item_id)
+    if item is None:
+        raise HTTPException(404, "Item not found")
+    require_owned(user, "puzzles", "metadata", item.created_by_id)
+    require_owned(user, "puzzles", "publish", item.created_by_id)
+    item.public_share_preview = enabled
+    db.commit()
+    available = series_share_available(item) if is_series else puzzle_share_available(item)
+    kind = "series" if is_series else "puzzles"
+    return {
+        "enabled": enabled,
+        "url": app_base_url(db) + share_preview_path(request, kind, item_id) if available else None,
+    }
+
+
+def share_response(item_id: str, request: Request, db: Session, *, card: bool = False):
+    is_series = request.scope["route"].path.startswith("/series/")
+    item = db.get(PuzzleSeries if is_series else Puzzle, item_id)
+    kind = "series" if is_series else "puzzles"
+    preview = public_share_preview(request, db, kind, item)
+    if card:
+        if preview is None:
+            raise HTTPException(404, "Preview unavailable", headers=PREVIEW_HEADERS)
+        return Response(render_card(preview), media_type="image/png", headers=PREVIEW_HEADERS)
+    root = request.scope.get("root_path", "").rstrip("/")
+    entries = []
+    if preview is not None and is_series:
+        entries = [
+            {"title": entry.puzzle.title, "url": share_preview_path(request, "puzzles", entry.puzzle_id)}
+            for entry in item.entries
+            if puzzle_share_available(entry.puzzle)
+        ]
+    return templates.TemplateResponse(
+        request, "social_share.html", {
+            "share_root": root,
+            "social_preview": preview,
+            "entries": entries,
+            "play_url": f"{root}/puzzles/{quote(item_id, safe='')}" if preview is not None and not is_series else None,
+        },
+        status_code=200 if preview is not None else 404,
+        headers=PREVIEW_HEADERS,
+    )
+
+
 @app.get("/puzzles/{puzzle_id}", response_class=HTMLResponse)
 def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
     group_id = request.query_params.get('group', '')
@@ -9133,6 +9261,8 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
             "has_solution_template": has_solution_template,
             "playable_puzzle_type": puzzle_type is not None and puzzle_type.supports_web_play and has_puzzle_template,
             "return_to": return_to,
+            "public_share_url": app_base_url(db) + share_preview_path(request, "puzzles", puzzle.id)
+            if not is_guest and not group_id and puzzle_share_available(puzzle) else None,
             "series_contexts": series_contexts,
             "series_completion_message": next((
                 context["current"]["entry"].completion_message for context in series_contexts

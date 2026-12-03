@@ -324,6 +324,20 @@ pointers aligned across independent zoom, scrolling, resizing, fullscreen, and
 pixel-density differences. Grid modules can omit this hook and keep the standard
 cell-relative pointer behavior.
 
+### Social preview artwork
+
+Modules may set `PuzzleType.social_preview_artwork` to a callable that receives
+the player-facing play payload and returns PNG, JPEG, or WebP bytes, or `None`
+to use the branded card. The artwork becomes public only when the administrator
+enables a preview. Return only artwork safe to share without a session, such as
+a puzzle grid rendered with its initial clues. Omit hidden reference artwork,
+answers, uploads, and player data. A player-facing payload can still contain
+assets that should be excluded from the card.
+
+Core limits raster input to 5 MiB and four million pixels, decodes it locally,
+and re-encodes it into the card. Return local bytes from the callback and avoid
+remote file fetches. Invalid or missing artwork uses the branded fallback.
+
 ## Templates
 
 Optional templates use the module slug:

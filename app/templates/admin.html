@@ -212,6 +212,11 @@
           <form method="post" action="/admin/series/{{ selected_series.id }}">
             <label>Title <input name="title" maxlength="160" value="{{ selected_series.title }}" required></label>
             <label>Description <textarea name="description" rows="3" maxlength="2000">{{ selected_series.description }}</textarea></label>
+            {% if can_owned(current_user,'puzzles','publish',selected_series.created_by_id) %}
+              {% with share_item=selected_series, share_help='Anyone with the preview link can see this series’ title and description.' %}
+                {% include "share_preview_field.html" %}
+              {% endwith %}
+            {% endif %}
             <label class="check"><input type="checkbox" name="require_previous" value="true" {% if selected_series.require_previous %}checked{% endif %}> Require prior completion</label>
             <label>Group Solve progression
               <select name="group_progression">
@@ -221,6 +226,9 @@
             </label>
             <button type="submit">Save series</button>
           </form>
+          {% if selected_series.public_share_preview and not selected_series.archived_at %}
+            <a href="{{ request.scope.get('root_path', '').rstrip('/') }}/series/{{ selected_series.id }}/share">Open public preview</a>
+          {% endif %}
           <form method="post" action="/admin/series/{{ selected_series.id }}/archive" class="inline-form">
             {% if selected_series.archived_at %}<input type="hidden" name="restore" value="true"><button type="submit">Restore series</button>
             {% else %}<button type="submit" class="danger-button">Archive series</button>{% endif %}
@@ -394,6 +402,11 @@
                 </select>
                 <small class="muted">Unlisted puzzles stay out of search, latest, publishing, and the public Group Solve lobby.</small>
               </label>
+              {% if can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
+                {% with share_item=puzzle, share_help='Anyone with the preview link can see the published puzzle’s title, type, and thumbnail.' %}
+                  {% include "share_preview_field.html" %}
+                {% endwith %}
+              {% endif %}
               <label>
                 Offline play
                 <select name="offline_allowed">

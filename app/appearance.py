@@ -191,7 +191,7 @@ def package_style(payload: Any) -> str:
         return ""
 
 
-def template_context(request) -> dict:
+def template_context(request, default_base_url: str = "") -> dict:
     with SessionLocal() as db:
         user = None
         user_id = request.session.get("user_id") if hasattr(request, "session") else None
@@ -201,10 +201,14 @@ def template_context(request) -> dict:
                 user = candidate
         name_setting = db.get(AppSetting, "instance_name")
         language_setting = db.get(AppSetting, "instance_language")
+        base_url_setting = db.get(AppSetting, "public_base_url")
+        base_url = (base_url_setting.value if base_url_setting and base_url_setting.value else default_base_url).rstrip("/")
+        root_path = request.scope.get("root_path", "").rstrip("/")
         return {
             "appearance": resolve(db, user),
             "instance_name": (name_setting.value if name_setting and name_setting.value else "Puzzary"),
             "instance_language": (language_setting.value if language_setting and language_setting.value else "en"),
+            "social_brand_image": f"{base_url}{root_path}/static/brand/puzzary-512.png" if base_url else "",
         }
 
 

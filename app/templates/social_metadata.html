@@ -1,0 +1,26 @@
+{% set preview_title = social_preview.title if social_preview else instance_name %}
+{% set preview_description = social_preview.description if social_preview else 'Browse and play puzzles with Puzzary.' %}
+<meta name="description" content="{{ preview_description }}">
+<meta property="og:title" content="{{ preview_title }}">
+<meta property="og:description" content="{{ preview_description }}">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="{{ 'summary_large_image' if social_preview else 'summary' }}">
+<meta name="twitter:title" content="{{ preview_title }}">
+<meta name="twitter:description" content="{{ preview_description }}">
+{% if social_preview %}
+  <link rel="canonical" href="{{ social_preview.url }}">
+  <meta property="og:url" content="{{ social_preview.url }}">
+  <meta property="og:image" content="{{ social_preview.image }}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{{ preview_title }}">
+  <meta name="twitter:image" content="{{ social_preview.image }}">
+  <meta name="twitter:image:alt" content="{{ preview_title }}">
+{% elif social_brand_image %}
+  <meta property="og:image" content="{{ social_brand_image }}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta name="twitter:image" content="{{ social_brand_image }}">
+{% endif %}
