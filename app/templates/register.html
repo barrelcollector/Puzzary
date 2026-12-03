@@ -1,10 +1,15 @@
 {% extends "base.html" %}
-{% block title %}Create Account - Puzzary{% endblock %}
+{% block title %}{{ 'Accept invitation' if invitation else 'Create Account' }} - Puzzary{% endblock %}
 {% block content %}
 <section class="login-wrap">
   <div class="panel login-panel">
-    <h1>Create account</h1>
-    <p class="muted">Create a local Puzzary account.{% if verification_required %} You must verify your email before signing in.{% endif %}</p>
+    <h1>{{ 'Accept invitation' if invitation else 'Create account' }}</h1>
+    {% if invitation %}
+      <p class="muted">Complete registration to activate your account.</p>
+      {% if awaiting_invite_token %}<p class="muted" id="invite-token-required">Open the link from your invitation to continue.</p>{% endif %}
+    {% else %}
+      <p class="muted">Create a local Puzzary account.{% if verification_required %} You must verify your email before signing in.{% endif %}</p>
+    {% endif %}
 
     {% if error %}<p class="notice danger" role="alert">{{ error }}</p>{% endif %}
     {% if submitted %}
@@ -13,18 +18,21 @@
       {% else %}
         <p class="notice" role="status">If the account details can be registered, the account is ready to sign in.</p>
       {% endif %}
-    {% else %}
-      <form method="post" action="/register">
+    {% elif not hide_invite_form %}
+      <form method="post" action="{{ '/register/invite' if invitation else '/register' }}"{% if invitation %} id="registration-invite-form"{% endif %}{% if awaiting_invite_token %} hidden{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if invitation %}<input type="hidden" name="invite_token" value="{{ invite_token | default('') }}">{% endif %}
         <label>
           Display name / username
-          <input name="display_name" value="{{ display_name }}" autocomplete="username" minlength="2" maxlength="80" required aria-describedby="registration-name-help">
-          <small id="registration-name-help" class="muted">Used to sign in and shown to other players.</small>
+          <input name="display_name" value="{{ display_name }}" autocomplete="username" minlength="2" maxlength="80" required aria-describedby="registration-name-help"{% if invite_name_locked %} readonly{% endif %}>
+          <small id="registration-name-help" class="muted">{{ 'Your administrator chose this username.' if invite_name_locked else 'Used to sign in and shown to other players.' }}</small>
         </label>
+        {% if invitation %}<div data-invite-email{% if not invite_email_required %} hidden{% endif %}>{% endif %}
         <label>
           Email address
-          <input name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="255" required>
+          <input name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="255"{% if not invitation or invite_email_required %} required{% else %} disabled{% endif %}>
         </label>
+        {% if invitation %}</div>{% endif %}
         <label>
           Password
           <input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required aria-describedby="registration-password-help">
@@ -34,7 +42,7 @@
           Confirm password
           <input name="confirm_password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required>
         </label>
-        <button type="submit">Create account</button>
+        <button type="submit">{{ 'Accept invitation' if invitation else 'Create account' }}</button>
       </form>
     {% endif %}
 
@@ -49,4 +57,43 @@
     <p class="muted"><a href="/login">Back to login</a></p>
   </div>
 </section>
+{% if awaiting_invite_token %}
+<script>
+(async () => {
+  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+  const form = document.getElementById("registration-invite-form");
+  form.elements.invite_token.value = token;
+  history.replaceState(null, "", location.pathname);
+  const notice = document.getElementById("invite-token-required");
+  try {
+    const details = await fetch("/register/invite/details", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: new URLSearchParams({ invite_token: token, csrf_token: form.elements.csrf_token.value }),
+    });
+    if (!details.ok) {
+      notice.setAttribute("role", "alert");
+      notice.textContent = "This invitation is invalid or expired. Ask an administrator for a new invitation.";
+      return;
+    }
+    const invitation = await details.json();
+    const username = form.elements.display_name;
+    username.value = invitation.display_name;
+    username.readOnly = invitation.name_locked;
+    if (invitation.name_locked) {
+      document.getElementById("registration-name-help").textContent = "Your administrator chose this username.";
+    }
+    form.querySelector("[data-invite-email]").hidden = !invitation.email_required;
+    form.elements.email.disabled = !invitation.email_required;
+    form.elements.email.required = invitation.email_required;
+    form.hidden = false;
+    notice.hidden = true;
+  } catch {
+    notice.setAttribute("role", "alert");
+    notice.textContent = "Puzzary could not check this invitation. Try opening the link again.";
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}

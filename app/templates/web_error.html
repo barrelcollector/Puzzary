@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · Puzzary</title>
+  <link rel="stylesheet" href="{{ root }}/static/styles.css?v=58">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ root }}/library"><img src="{{ root }}/static/brand/puzzary-mark.svg?v=1" alt="" width="30" height="30">Puzzary</a>
+  </header>
+  <main class="page">
+    <section class="panel narrow-panel">
+      <h1>{{ title }}</h1>
+      {% for error in errors %}<p>{{ error.message }}</p>{% endfor %}
+      {% if reference %}<p class="muted">Reference <code>{{ reference }}</code></p>{% endif %}
+      <div class="action-row">
+        <a class="button-link" href="{{ root }}/library">Go to the library</a>
+        <a class="ghost-link" href="{{ root }}/login">Sign in</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

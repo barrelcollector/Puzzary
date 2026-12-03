@@ -38,7 +38,7 @@ os.environ.update({
     "PUZZARY_PORT": str(PUZZARY_PORT),
 })
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
@@ -75,6 +75,8 @@ class SMTPHandler(socketserver.StreamRequestHandler):
             if upper.startswith("EHLO"):
                 self.respond(b"250-registration.test")
                 self.respond(b"250 8BITMIME")
+            elif upper.startswith("RCPT TO") and "INVITE-REJECTED" in upper:
+                self.respond(b"550 Recipient rejected for QA")
             elif upper.startswith("HELO") or upper.startswith("MAIL FROM") or upper.startswith("RCPT TO"):
                 self.respond(b"250 OK")
             elif upper == "DATA":
@@ -392,6 +394,122 @@ try:
         assert "Back to login" in invalid_after_disable.text() and "Request another" not in invalid_after_disable.text()
         assert login(anonymous, "qa player", "Player-test-123").status == 303
 
+        # Admin invitations use the configured SMTP account independently of public signup.
+        invites = admin_context.new_page()
+        invites.goto(BASE + "/admin/users")
+        invites.get_by_role("button", name="Add user").click()
+        dialog = invites.get_by_role("dialog")
+        dialog.locator('input[name="display_name"]').fill("Invited from UI")
+        dialog.get_by_role("button", name="Create User").click()
+        expect(invites.get_by_role("button", name="Copy link")).to_be_visible()
+        invites.get_by_text("Share via email", exact=True).click()
+        invites.get_by_label("Recipient email").fill("invite@example.test")
+        invites.get_by_role("button", name="Send invitation").click()
+        expect(invites.get_by_text("Invitation sent.", exact=True)).to_be_visible()
+        assert anonymous.get(BASE + "/register").status == 404
+        msg = Parser(policy=policy.default).parsestr(MESSAGES[-1])
+        assert msg["To"] == "invite@example.test" and msg["From"] == "puzzary@example.test"
+        link = re.search(rf"{re.escape(BASE)}/register/invite#token=([A-Za-z0-9_-]+)", msg.get_content())
+        assert link and "expires in 24 hours" in msg.get_content()
+        with SessionLocal() as db:
+            pending_invite = db.scalar(select(User).where(User.email_normalized == "invite@example.test"))
+            assert pending_invite and not pending_invite.is_active and pending_invite.email_verified_at is None
+            pending_user_id = pending_invite.id
+            pending_roles = {role.id for role in pending_invite.roles}
+        blocked_setup = anonymous.post(BASE + "/password/setup", form={
+            "token": link.group(1), "password": "Invited-test-123", "confirm_password": "Invited-test-123",
+        }, max_redirects=0)
+        assert "invalid%20or%20expired" in blocked_setup.headers["location"]
+
+        invited = browser.new_context()
+        setup_page = invited.new_page()
+        setup_page.goto(link.group(0))
+        assert "#token=" not in setup_page.url
+        username = setup_page.locator('input[name="display_name"]')
+        expect(username).to_have_value("Invited from UI")
+        expect(username).not_to_be_editable()
+        setup_page.get_by_label("Email address").fill("wrong@example.test")
+        invite_password = setup_page.locator('input[name="password"]')
+        invite_password.fill("Invited-test-123")
+        setup_page.get_by_label("Confirm password").fill("Invited-test-123")
+        setup_page.get_by_role("button", name="Accept invitation").click()
+        expect(setup_page.get_by_role("alert")).to_contain_text("Enter the email address that received this invitation")
+        expect(username).to_have_value("Invited from UI")
+        expect(username).not_to_be_editable()
+        expect(invite_password).to_have_value("")
+        setup_page.get_by_label("Email address").fill("invite@example.test")
+        invite_password.fill("Invited-test-123")
+        setup_page.get_by_label("Confirm password").fill("Invited-test-123")
+        before_activation = len(MESSAGES)
+        setup_page.get_by_role("button", name="Accept invitation").click()
+        setup_page.wait_for_url("**/login?message=*")
+        assert len(MESSAGES) == before_activation
+        with SessionLocal() as db:
+            accepted = db.get(User, pending_user_id)
+            assert accepted.is_active and accepted.email_verified_at and accepted.reset_token_hash is None
+            assert {role.id for role in accepted.roles} == pending_roles
+        assert login(invited, "Invited from UI", "Invited-test-123").headers["location"] == "/library"
+        setup_page.goto(link.group(0))
+        expect(setup_page.get_by_role("alert")).to_contain_text("invalid or expired")
+        invited.close()
+
+        before_rejections = len(MESSAGES)
+        invites.get_by_role("button", name="Add user").click()
+        invites.get_by_role("dialog").get_by_role("button", name="Create User").click()
+        copy_link = invites.locator("[data-setup-link]")
+        expect(copy_link).to_be_visible()
+        copied = copy_link.input_value()
+        invites.get_by_role("button", name="Copy link").click()
+        expect(invites.locator("[data-copy-setup-status]")).to_contain_text(re.compile("Link copied|Link selected"))
+        invites.get_by_text("Share via email", exact=True).click()
+        invites.get_by_label("Recipient email").fill("invite-rejected@example.test")
+        invites.get_by_role("button", name="Send invitation").click()
+        expect(invites.get_by_role("alert")).to_contain_text("The invitation could not be emailed")
+        expect(copy_link).to_have_value(copied)
+
+        copy_recipient = browser.new_page()
+        copy_recipient.goto(copied)
+        new_username = copy_recipient.locator('input[name="display_name"]')
+        expect(new_username).to_be_editable()
+        expect(copy_recipient.get_by_label("Email address")).to_be_hidden()
+        new_username.fill("Chose my own username")
+        copy_recipient.locator('input[name="password"]').fill("Copied-test-123")
+        copy_recipient.get_by_label("Confirm password").fill("Copied-test-123")
+        copy_recipient.get_by_role("button", name="Accept invitation").click()
+        copy_recipient.wait_for_url("**/login?message=*")
+        with SessionLocal() as db:
+            user = db.scalar(select(User).where(User.display_name == "Chose my own username"))
+            assert user and user.is_active and user.email is None and user.email_verified_at is None
+        assert len(MESSAGES) == before_rejections
+
+        direct = admin_context.request.post(BASE + "/api/users", data={
+            "display_name": "Created directly", "password": "Direct-test-123",
+        })
+        assert direct.ok and direct.json()["setup_url"] == "" and direct.json()["requires_password_setup"] is False
+        with SessionLocal() as db:
+            direct_user = db.get(User, direct.json()["id"])
+            assert direct_user and direct_user.is_active and direct_user.email is None
+
+        api_invite = admin_context.request.post(BASE + "/api/users", data={
+            "display_name": "Invited from API", "email": "api-invite@example.test", "email_invite": True,
+        })
+        assert api_invite.ok and api_invite.json()["invite_email_sent"] is True
+        assert api_invite.json()["setup_url"] == "" and api_invite.json()["requires_password_setup"] is True
+        assert Parser(policy=policy.default).parsestr(MESSAGES[-1])["To"] == "api-invite@example.test"
+        fallback = admin_context.request.post(BASE + "/api/users", data={
+            "display_name": "Rejected API invite", "email": "invite-rejected-api@example.test",
+            "email_invite": True,
+        })
+        assert fallback.ok and fallback.json()["invite_email_sent"] is False
+        assert fallback.json()["setup_url"].startswith(BASE + "/register/invite#token=")
+        with SessionLocal() as db:
+            expired_invite = db.get(User, fallback.json()["id"])
+            expired_invite.reset_token_expires_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+        expired_form = browser.new_page()
+        expired_form.goto(fallback.json()["setup_url"])
+        expect(expired_form.get_by_role("alert")).to_contain_text("invalid or expired")
+
         browser.close()
 finally:
     server.terminate()
@@ -402,4 +520,4 @@ finally:
     smtp.shutdown()
     smtp.server_close()
 
-print("Public registration defaults closed; immediate and verified signup, normalized uniqueness, safe roles, throttling, expiry, resend, cleanup, audit, OIDC separation, and disablement passed.")
+print("Public registration and admin email invitations passed, including one-time setup and SMTP failure fallback.")

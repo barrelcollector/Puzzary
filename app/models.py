@@ -92,6 +92,9 @@ class PermissionAudit(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+DELETED_USER_SOURCE = "deleted"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -139,6 +142,10 @@ class User(Base):
     def can_manage(self) -> bool:
         from app.permissions import management_access
         return management_access(self)
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.registration_source == DELETED_USER_SOURCE
 
     attempts: Mapped[list[PuzzleAttempt]] = relationship(back_populates="user")
     progress: Mapped[list[PuzzleProgress]] = relationship(back_populates="user")

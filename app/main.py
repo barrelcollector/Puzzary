@@ -31,12 +31,15 @@ import qrcode
 from qrcode.image.pure import PyPNGImage
 from qrcode.image.svg import SvgPathImage
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, FileSystemLoader, TemplateNotFound
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from playwright.sync_api import Error as PlaywrightError
+from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from sqlalchemy import delete, desc, func, or_, select, update
@@ -53,6 +56,7 @@ from app.dictionary_queries import dictionary_statement, tag_usage_counts, word_
 from app.print_pdf import render_pdf, render_png
 from app.models import (
     AppSetting,
+    DELETED_USER_SOURCE,
     AppearanceTheme,
     DictionaryDefinition,
     DictionaryImportSource,
@@ -182,6 +186,10 @@ from app.oidc import (
     validate_backchannel_logout,
 )
 from app.version import __version__
+from app.web_errors import (
+    WebFormError, enhanced_form, form_redirect, handle_http_error,
+    handle_validation_error, unexpected_error,
+)
 
 
 DEFAULT_APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8790").rstrip("/")
@@ -211,16 +219,21 @@ app.add_middleware(
 )
 if TRANSPORT_CONFIG.https_redirect:
     app.add_middleware(HTTPSRedirectMiddleware)
+app.add_exception_handler(StarletteHTTPException, handle_http_error)
+app.add_exception_handler(RequestValidationError, handle_validation_error)
 
 
 @app.middleware("http")
 async def redact_legacy_password_setup_query(request: Request, call_next):
     path = request.scope.get("path", "")
     original_query = request.scope.get("query_string", b"")
-    response = await call_next(request)
-    if path in {"/password/setup", "/register/verify"} and b"token=" in original_query:
-        request.scope["query_string"] = b"token=REDACTED"
-    return response
+    try:
+        return form_redirect(request, await call_next(request))
+    except Exception as error:
+        return unexpected_error(request, error)
+    finally:
+        if path in {"/password/setup", "/register/verify"} and b"token=" in original_query:
+            request.scope["query_string"] = b"token=REDACTED"
 
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"), context_processors=[appearance_template_context])
@@ -273,6 +286,9 @@ DICTIONARY_SYNC_CHECK_SECONDS = 15 * 60
 PASSWORD_SCHEME = "pbkdf2_sha256"
 PASSWORD_ITERATIONS = 390000
 RESET_TOKEN_TTL_HOURS = 24
+PENDING_INVITE_SOURCE = "admin_invite"
+OPEN_NAME_INVITE_SOURCE = "admin_invite_open"
+PENDING_INVITE_SOURCES = (PENDING_INVITE_SOURCE, OPEN_NAME_INVITE_SOURCE)
 LOGIN_RATE_LIMIT_WINDOW = 300
 LOGIN_RATE_LIMIT_MAX = 8
 LOGIN_ATTEMPTS: dict[str, list[float]] = {}
@@ -456,7 +472,7 @@ def initialize_setup_state(db: Session) -> None:
     """Classify an installation once; never infer fresh setup from a lost flag later."""
     if db.get(AppSetting, SETUP_STATUS_KEY) is not None:
         return
-    users = list(db.scalars(select(User).order_by(User.id)))
+    users = list(db.scalars(select(User).where(User.registration_source.is_distinct_from(DELETED_USER_SOURCE)).order_by(User.id)))
     bootstrap = users[0] if len(users) == 1 else None
     fresh = bool(
         bootstrap
@@ -826,6 +842,45 @@ def send_registration_test_email(db: Session, recipient: str) -> None:
     deliver_registration_message(settings, message)
 
 
+def password_setup_invite_settings(db: Session, email: str, password: str = "") -> tuple[str, dict]:
+    if password.strip():
+        raise WebFormError("Leave the temporary password blank to email a setup link.", field="password")
+    try:
+        email = validate_mailbox(email, "Invitation email address")
+    except ValueError as error:
+        raise WebFormError("Enter a valid email address to send the invitation.", field="email") from error
+    if not registration_mail_ready(db) or not registration_public_url_safe(db):
+        raise WebFormError("Configure SMTP and a secure Public Base URL before emailing invitations.")
+    try:
+        settings = registration_mail_settings(db, include_password=True)
+    except ValueError as error:
+        raise WebFormError("The saved SMTP password cannot be read. Update it in Settings.") from error
+    if settings["username"] and not settings["password"]:
+        raise WebFormError("Save the SMTP password in Settings before emailing invitations.")
+    return email, settings
+
+
+def send_password_setup_invite(db: Session, user: User, token: str, settings: dict) -> bool:
+    try:
+        message = EmailMessage()
+        message["Subject"] = f"Your {app_setting(db, 'instance_name', 'Puzzary')} invitation"
+        message["From"] = settings["from_address"]
+        message["To"] = user.email
+        message.set_content(
+            "An administrator invited you to create a Puzzary account. Open this link to complete registration:\n\n"
+            f"{registration_invite_url(token, db)}\n\n"
+            f"This one-time link expires in {RESET_TOKEN_TTL_HOURS} hours. "
+            "If you were not expecting an invitation, you can ignore this email.\n"
+        )
+        deliver_registration_message(settings, message)
+    except (OSError, ValueError) as error:
+        logging.getLogger(__name__).warning(
+            "Setup invitation email failed for user %s (%s)", user.id, type(error).__name__,
+        )
+        return False
+    return True
+
+
 def cleanup_stale_registrations(db: Session) -> int:
     cutoff = utcnow() - timedelta(days=REGISTRATION_RETENTION_DAYS)
     users = list(
@@ -1167,6 +1222,8 @@ def revoke_oidc_user_access(db: Session, user: User, *, revoke_credentials: bool
 
 
 def reactivate_lifecycle_identity(db: Session, identity: OIDCIdentity, user: User) -> None:
+    if user.is_deleted:
+        return
     was_user_disabled = identity.user_disabled_by_lifecycle
     identity.lifecycle_active = True
     identity.user_disabled_by_lifecycle = False
@@ -1216,7 +1273,7 @@ def record_oidc_lifecycle_event(
     return event
 
 
-def unique_oidc_display_name(db: Session, value: str) -> str:
+def unique_account_display_name(db: Session, value: str) -> str:
     base = re.sub(r"\s+", " ", value).strip()[:70] or "OIDC user"
     candidate = base
     number = 2
@@ -2749,24 +2806,25 @@ def validate_generation_options(puzzle_type, options: dict, fields=None) -> dict
         raw_value = validated.get(field.name)
         raw_values = raw_value if isinstance(raw_value, list) else ([raw_value] if raw_value not in (None, "") else [])
         values = [str(value).strip() for value in raw_values if str(value).strip()]
+        input_name = f"gen_{field.name}"
         if field.required and not values:
-            raise HTTPException(status_code=400, detail=f"{field.label} is required")
+            raise WebFormError(f"{field.label} is required", field=input_name, status_code=400)
 
         allowed_values = {str(option["value"]) for option in field.options}
         if allowed_values and values:
             invalid_values = [value for value in values if value not in allowed_values]
             if invalid_values:
-                raise HTTPException(status_code=400, detail=f"{field.label} has an unsupported value")
+                raise WebFormError(f"{field.label} has an unsupported value", field=input_name, status_code=400)
 
         if field.field_type == "number" and values:
             try:
                 numeric_value = int(values[0])
             except ValueError as error:
-                raise HTTPException(status_code=400, detail=f"{field.label} must be a number") from error
+                raise WebFormError(f"{field.label} must be a number", field=input_name, status_code=400) from error
             if field.minimum is not None and numeric_value < field.minimum:
-                raise HTTPException(status_code=400, detail=f"{field.label} must be at least {field.minimum}")
+                raise WebFormError(f"{field.label} must be at least {field.minimum}", field=input_name, status_code=400)
             if field.maximum is not None and numeric_value > field.maximum:
-                raise HTTPException(status_code=400, detail=f"{field.label} must be no more than {field.maximum}")
+                raise WebFormError(f"{field.label} must be no more than {field.maximum}", field=input_name, status_code=400)
     return validated
 
 
@@ -3352,13 +3410,13 @@ def parse_local_datetime(value: str, label: str = "Date/time") -> datetime | Non
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=f"{label} is not valid") from error
+        raise WebFormError(f"{label} is not valid", status_code=400) from error
     if parsed.tzinfo is None:
         zone = app_timezone()
         localized = parsed.replace(tzinfo=zone)
         round_trip = localized.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
         if round_trip != parsed:
-            raise HTTPException(status_code=422, detail=f"{label} falls in a daylight-saving time gap")
+            raise WebFormError(f"{label} falls in a daylight-saving time gap")
         parsed = localized
     return parsed.astimezone(timezone.utc)
 
@@ -3376,7 +3434,7 @@ def normalize_publish_at(value: datetime | str | None) -> datetime | None:
 def require_future_publish_at(value: datetime | str | None) -> datetime | None:
     publish_at = normalize_publish_at(value)
     if publish_at is not None and publish_at <= utcnow():
-        raise HTTPException(422, "Do not publish until must be in the future; publish now instead")
+        raise WebFormError("Do not publish until must be in the future; publish now instead", field="publish_at")
     return publish_at
 
 
@@ -3875,6 +3933,10 @@ def setup_url(token: str, db: Session | None = None) -> str:
     return f"{app_base_url(db)}/password/setup#token={token}"
 
 
+def registration_invite_url(token: str, db: Session) -> str:
+    return f"{app_base_url(db)}/register/invite#token={token}"
+
+
 def write_bootstrap_setup_link(user: User, token: str) -> None:
     path = UPLOAD_DIR.parent / "bootstrap-admin-setup.txt"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3970,11 +4032,12 @@ def registration_csrf_token(request: Request) -> str:
     return token
 
 
-def require_registration_csrf(request: Request, token: str) -> None:
+def require_registration_csrf(request: Request, token: str, *, rotate: bool = True) -> None:
     expected = str(request.session.get("registration_csrf", ""))
     if not expected or not token or not hmac.compare_digest(expected, token):
-        raise HTTPException(403, "Registration form expired. Reload the page and try again.")
-    request.session["registration_csrf"] = secrets.token_urlsafe(32)
+        raise WebFormError("Registration form expired. Reload the page and try again.", status_code=403)
+    if rotate:
+        request.session["registration_csrf"] = secrets.token_urlsafe(32)
 
 
 def registration_form_context(request: Request, db: Session, **values) -> dict:
@@ -3992,16 +4055,25 @@ def registration_form_context(request: Request, db: Session, **values) -> dict:
     }
 
 
-def validate_registration_input(display_name: str, email: str, password: str) -> tuple[str, str]:
+def registration_display_name(display_name: str) -> str:
     clean_name = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", display_name)).strip()
     if len(clean_name) < 2 or len(clean_name) > 80 or any(ord(character) < 32 for character in clean_name):
         raise ValueError("Display name must be between 2 and 80 readable characters.")
-    clean_email = validate_mailbox(email)
+    return clean_name
+
+
+def validate_registration_password(password: str) -> None:
     if len(password) > 256:
         raise ValueError("Password is too long.")
     error = password_error(password)
     if error:
         raise ValueError(error)
+
+
+def validate_registration_input(display_name: str, email: str, password: str) -> tuple[str, str]:
+    clean_name = registration_display_name(display_name)
+    clean_email = validate_mailbox(email)
+    validate_registration_password(password)
     return clean_name, clean_email
 
 
@@ -4197,29 +4269,48 @@ def create_user_record(
     email: str = "",
     is_admin: bool = False,
     password: str = "",
+    *,
+    invited: bool = False,
 ) -> tuple[User, str | None]:
     clean_name = display_name.strip()
+    invite_source = PENDING_INVITE_SOURCE
+    if invited:
+        if clean_name:
+            try:
+                clean_name = registration_display_name(clean_name)
+            except ValueError as error:
+                raise WebFormError(str(error), field="display_name") from error
+        else:
+            invite_source = OPEN_NAME_INVITE_SOURCE
+            clean_name = f"Pending invitation {uuid.uuid4().hex}"
+        if email.strip():
+            try:
+                email = validate_mailbox(email)
+            except ValueError as error:
+                raise WebFormError(str(error), field="email") from error
     if not clean_name:
-        raise HTTPException(status_code=400, detail="Display name is required")
+        raise WebFormError("Display name is required", field="display_name", status_code=400)
     clean_name_identity = normalized_identity(clean_name)
     if db.scalar(select(User).where(
         (User.display_name == clean_name) | (User.display_name_normalized == clean_name_identity)
     )):
-        raise HTTPException(status_code=400, detail="That display name is already in use")
+        raise WebFormError("That display name is already in use", field="display_name", status_code=400)
     clean_email = normalized_email(email)
     if clean_email and db.scalar(select(User).where(
         (User.email == clean_email) | (User.email_normalized == clean_email)
     )):
-        raise HTTPException(status_code=400, detail="That email is already in use")
+        raise WebFormError("That email is already in use", field="email", status_code=400)
+    if password.strip() and (error := password_error(password)):
+        raise WebFormError(error, field="password", status_code=400)
     user = User(
         display_name=clean_name,
         display_name_normalized=clean_name_identity,
         email=clean_email,
         email_normalized=clean_email,
-        email_verified_at=utcnow() if clean_email else None,
-        registration_source="admin",
+        email_verified_at=utcnow() if clean_email and not invited else None,
+        registration_source=invite_source if invited else "admin",
         is_admin=is_admin,
-        is_active=True,
+        is_active=not invited,
     )
     from app.models import PermissionRole
     role = db.scalar(select(PermissionRole).where(PermissionRole.name == ('Admin' if is_admin else 'Player')))
@@ -4232,9 +4323,6 @@ def create_user_record(
     db.flush()
     setup_token = None
     if password.strip():
-        error = password_error(password)
-        if error:
-            raise HTTPException(status_code=400, detail=error)
         user.password_hash = hash_password(password)
         user.must_change_password = True
     else:
@@ -4253,7 +4341,9 @@ def ensure_admin_user(db: Session) -> None:
     if admin_user is None:
         admin_user = db.scalar(select(User).where(User.is_admin == True).order_by(User.created_at, User.id))  # noqa: E712
     if admin_user is None:
-        admin_user = db.scalar(select(User).order_by(User.created_at, User.id))
+        admin_user = db.scalar(select(User).where(
+            User.registration_source.is_distinct_from(DELETED_USER_SOURCE),
+        ).order_by(User.created_at, User.id))
     if admin_user is None:
         display_name = os.getenv("PUZZARY_BOOTSTRAP_ADMIN_NAME", "admin").strip() or "admin"
         admin_user = User(
@@ -4946,7 +5036,7 @@ def oidc_lifecycle_webhook(
         ).with_for_update()
     )
     user = db.get(User, identity.user_id) if identity is not None else None
-    if identity is None or user is None:
+    if identity is None or user is None or user.is_deleted:
         record_oidc_lifecycle_event(
             db,
             provider,
@@ -5200,7 +5290,7 @@ def oidc_callback(
             (User.email == verified_email) | (User.email_normalized == verified_email)
         )) is not None:
             verified_email = None
-        oidc_display_name = unique_oidc_display_name(db, result.display_name)
+        oidc_display_name = unique_account_display_name(db, result.display_name)
         user = User(
             display_name=oidc_display_name,
             display_name_normalized=normalized_identity(oidc_display_name),
@@ -5238,7 +5328,7 @@ def oidc_callback(
             audit(db, user, "user", user.id, "oidc.provisioned", {}, {"provider_id": provider.id})
             provisioned = True
     user = db.get(User, identity.user_id)
-    if user is not None and not identity.lifecycle_active:
+    if user is not None and not user.is_deleted and not identity.lifecycle_active:
         # A completed signed authorization confirms the IdP permits a fresh
         # login again. Old sessions and credentials remain revoked.
         reactivate_lifecycle_identity(db, identity, user)
@@ -5391,6 +5481,123 @@ def registration_submit(
     )
 
 
+@app.get("/register/invite", response_class=HTMLResponse)
+def registration_invite_page(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        request, "register.html", registration_form_context(
+            request, db, invitation=True, awaiting_invite_token=True, verification_required=False,
+        ), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+def pending_invite_filter(token_hash: str, at: datetime):
+    return (
+        User.registration_source.in_(PENDING_INVITE_SOURCES),
+        User.is_active.is_(False),
+        User.reset_token_hash == token_hash,
+        User.reset_token_expires_at > at,
+    )
+
+
+@app.post("/register/invite/details")
+def registration_invite_details(
+    request: Request, csrf_token: str = Form(""), invite_token: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    require_registration_csrf(request, csrf_token, rotate=False)
+    user = db.scalar(select(User).where(*pending_invite_filter(hash_secret(invite_token), utcnow()))) if (
+        re.fullmatch(r"[A-Za-z0-9_-]{43}", invite_token)
+    ) else None
+    if user is None:
+        raise HTTPException(404, "Invitation invalid or expired")
+    name_locked = user.registration_source == PENDING_INVITE_SOURCE
+    return JSONResponse({
+        "name_locked": name_locked,
+        "display_name": user.display_name if name_locked else "",
+        "email_required": bool(user.email_normalized),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/register/invite", response_class=HTMLResponse)
+def registration_invite_submit(
+    request: Request,
+    csrf_token: str = Form(""),
+    invite_token: str = Form(""),
+    display_name: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
+    confirm_password: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    require_registration_csrf(request, csrf_token)
+    user = None
+
+    def invite_error(message: str, status: int = 400, *, retry: bool = True, headers=None):
+        return templates.TemplateResponse(
+            request, "register.html", registration_form_context(
+                request, db, invitation=True, verification_required=False,
+                invite_token=invite_token if retry else "", hide_invite_form=not retry,
+                invite_name_locked=bool(user and user.registration_source == PENDING_INVITE_SOURCE),
+                invite_email_required=bool(user and user.email_normalized),
+                display_name=display_name if retry else "", email=email if retry else "", error=message,
+            ), status_code=status,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", **(headers or {})},
+        )
+
+    invalid_message = "This invitation is invalid or expired. Ask an administrator for a new invitation."
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", invite_token):
+        return invite_error(invalid_message, retry=False)
+    seconds = consume_registration_attempt(request, "invite", "", window=60, maximum=30)
+    if seconds:
+        return invite_error("Too many attempts. Wait a moment, then reopen your invitation.", 429, retry=False,
+                            headers={"Retry-After": str(seconds)})
+    now = utcnow()
+    token_hash = hash_secret(invite_token)
+    user = db.scalar(select(User).where(*pending_invite_filter(token_hash, now)))
+    if user is None:
+        return invite_error(invalid_message, retry=False)
+    if user.registration_source == PENDING_INVITE_SOURCE:
+        display_name = user.display_name
+    if password != confirm_password:
+        return invite_error("Passwords do not match.")
+    try:
+        clean_name = display_name if user.registration_source == PENDING_INVITE_SOURCE else registration_display_name(display_name)
+        validate_registration_password(password)
+    except ValueError as error:
+        return invite_error(str(error))
+    if user.email_normalized and normalized_email(email) != user.email_normalized:
+        return invite_error("Enter the email address that received this invitation.")
+    try:
+        marked_used = db.execute(
+            update(User).where(
+                User.id == user.id,
+                *pending_invite_filter(token_hash, now),
+                User.email_normalized == user.email_normalized,
+            ).values(
+                display_name=clean_name,
+                display_name_normalized=normalized_identity(clean_name),
+                password_hash=hash_password(password),
+                email_verified_at=now if user.email_normalized else None,
+                is_active=True,
+                must_change_password=False,
+                registration_source="invite",
+                reset_token_hash=None,
+                reset_token_expires_at=None,
+            ).execution_options(synchronize_session=False),
+        )
+        if marked_used.rowcount != 1:
+            db.rollback()
+            return invite_error(invalid_message, retry=False)
+        audit(db, user, "user", user.id, "registration.invite_redeemed", {},
+              {"email_verified": bool(user.email_normalized)})
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return invite_error("That display name is already in use. Choose another and try again.", 409)
+    return RedirectResponse("/login?message=Account%20created.%20You%20can%20now%20sign%20in.", status_code=303,
+                            headers={"Cache-Control": "no-store"})
+
+
 @app.post("/register/resend", response_class=HTMLResponse)
 def registration_resend(
     request: Request,
@@ -5538,7 +5745,10 @@ def logout(request: Request):
 @app.get("/password/setup", response_class=HTMLResponse)
 def password_setup_page(request: Request, token: str = "", db: Session = Depends(get_db)):
     token_hash = hash_secret(token)
-    user = db.scalar(select(User).where(User.reset_token_hash == token_hash))
+    user = db.scalar(select(User).where(
+        User.reset_token_hash == token_hash,
+        or_(User.registration_source.is_(None), User.registration_source.not_in(PENDING_INVITE_SOURCES)),
+    ))
     token_valid = bool(
         user and user.reset_token_expires_at and as_utc(user.reset_token_expires_at) > utcnow()
     )
@@ -5565,7 +5775,10 @@ def password_setup(
     db: Session = Depends(get_db),
 ):
     token_hash = hash_secret(token)
-    user = db.scalar(select(User).where(User.reset_token_hash == token_hash))
+    user = db.scalar(select(User).where(
+        User.reset_token_hash == token_hash,
+        or_(User.registration_source.is_(None), User.registration_source.not_in(PENDING_INVITE_SOURCES)),
+    ))
     if user is None or not user.reset_token_expires_at or as_utc(user.reset_token_expires_at) <= utcnow():
         return RedirectResponse(url="/password/setup?error=That%20setup%20link%20is%20invalid%20or%20expired.", status_code=303)
     if password != confirm_password:
@@ -5983,6 +6196,32 @@ def generate_page(request: Request, db: Session = Depends(get_db)):
     )
 
 
+def create_web_puzzle_record(db: Session, user: User, **values) -> PuzzleSummary:
+    try:
+        payload = PuzzleGenerateRequest(**values)
+    except ValidationError as error:
+        location = error.errors()[0]["loc"]
+        field = str(location[0]) if location else ""
+        raise WebFormError("Enter a valid value for this puzzle setting.", field=field) from error
+    try:
+        return create_puzzle_record(payload, db, creator=user, notify=False)
+    except HTTPException as error:
+        if isinstance(error, WebFormError) or error.status_code not in {400, 422}:
+            raise
+        raise WebFormError(
+            "Could not generate a puzzle with these settings. Check the puzzle type, source, and difficulty.",
+            status_code=error.status_code,
+        ) from error
+
+
+def generation_schedule(publish: str, archive: str | None) -> tuple[datetime | None, datetime | None]:
+    publish_at = parse_local_datetime(publish, "Publication date/time")
+    archive_at = parse_local_datetime(archive or "", "Auto-archive date/time")
+    if archive_at and publish_at and archive_at <= publish_at:
+        raise WebFormError("Auto-archive must be after scheduled publication.", field="auto_archive_at")
+    return publish_at, archive_at
+
+
 @app.post("/web/puzzles/generate")
 async def web_generate_puzzle(
     request: Request,
@@ -6003,33 +6242,27 @@ async def web_generate_puzzle(
     puzzle_type_config = get_puzzle_type(puzzle_type)
     if 'auto_archive_at' in form: require_owned(user,'puzzles','schedule',user.id)
     if puzzle_type_config is None or not is_puzzle_type_enabled(db, puzzle_type):
-        raise HTTPException(status_code=400, detail="Unsupported puzzle type")
+        raise WebFormError("Choose an available puzzle type.", field="puzzle_type", status_code=400)
     needs_word_bank = bool(puzzle_type_config and "word_bank" in puzzle_type_config.source_requirements)
     selected_banks = word_banks_for_slugs(db, word_bank_slugs) if needs_word_bank else []
     generation_theme = word_bank_source_theme(selected_banks, theme) if needs_word_bank else (
         theme if (puzzle_type_config is None or puzzle_type_config.theme_mode != "none") else ""
     )
-    puzzle = create_puzzle_record(
-        PuzzleGenerateRequest(
-            puzzle_type=puzzle_type,
-            theme=generation_theme,
-            word_bank_slugs=[bank.slug for bank in selected_banks],
-            difficulty=difficulty,
-            seed=seed or None,
-            generation_options=generation_options_from_form(form),
-            publish_at=parse_local_datetime(publish_at, "Publication date/time") if publish_at.strip() else None,
-            offline_allowed=offline_allowed,
-        ),
-        db,
-        creator=user,
-        notify=False,
+    schedule_at, archive_at = generation_schedule(publish_at, auto_archive_at)
+    puzzle = create_web_puzzle_record(
+        db, user,
+        puzzle_type=puzzle_type,
+        theme=generation_theme,
+        word_bank_slugs=[bank.slug for bank in selected_banks],
+        difficulty=difficulty,
+        seed=seed or None,
+        generation_options=generation_options_from_form(form),
+        publish_at=schedule_at,
+        offline_allowed=offline_allowed,
     )
     saved_puzzle = db.get(Puzzle, puzzle.id)
     if saved_puzzle is not None:
         if 'auto_archive_at' in form and not puzzle_is_draft(saved_puzzle):
-            archive_at = parse_local_datetime(auto_archive_at or '', "Archive date/time")
-            if archive_at and saved_puzzle.publish_at and archive_at <= normalize_publish_at(saved_puzzle.publish_at):
-                raise HTTPException(422, "Auto-archive must be after scheduled publication")
             saved_puzzle.auto_archive_at = archive_at
         if puzzle_is_published(saved_puzzle):
             puzzle_notifications.queue_puzzle_publication(db, saved_puzzle)
@@ -6340,7 +6573,9 @@ def admin_context(
     recent_words = db.scalars(select(DictionaryWord).order_by(desc(DictionaryWord.created_at)).limit(8)).all() if section == "dashboard" else []
     recent_word_banks = db.scalars(select(WordBank).order_by(desc(WordBank.created_at)).limit(8)).all() if section == "dashboard" else []
     dictionary_import_sources = db.scalars(select(DictionaryImportSource).order_by(DictionaryImportSource.name)).all() if section == "dictionary" else []
-    admin_users = db.scalars(select(User).order_by(User.display_name)).all() if section == "users" else []
+    admin_users = db.scalars(select(User).where(
+        User.registration_source.is_distinct_from(DELETED_USER_SOURCE),
+    ).order_by(User.display_name)).all() if section == "users" else []
     if not user.can('users.view'):
         admin_users = []
     bank_counts = word_bank_entry_counts(db, all_word_banks) if section in {"dashboard", "word_banks"} else {}
@@ -6452,6 +6687,9 @@ def admin_context(
         "recent_word_banks": recent_word_banks,
         "dictionary_import_sources": dictionary_import_sources,
         "admin_users": admin_users,
+        "user_invite_base_url": effective_base_url if section == "users" else "",
+        "user_invite_email_available": section == "users" and user.can("users.create")
+        and registration_mail_ready(db) and registration_public_url_safe(db),
         "dashboard_review": dashboard_review,
         "selected_word": selected_word,
         "selected_word_bank": selected_word_bank,
@@ -7658,6 +7896,14 @@ async def admin_preview_oidc_claims(provider_id: int, request: Request, db: Sess
     return RedirectResponse(url="/admin/settings?message=Claim%20preview%20complete.", status_code=303)
 
 
+def admin_invitation_redirect(user: User, token: str, message: str = "") -> RedirectResponse:
+    name = "the new user" if user.registration_source == OPEN_NAME_INVITE_SOURCE else user.display_name
+    fragment = urlencode({"setup_user": name, "setup_token": token, "setup_invite": "1", "user_id": user.id})
+    query = "?" + urlencode({"message": message}) if message else ""
+    return RedirectResponse(f"/admin/users{query}#{fragment}", status_code=303,
+                            headers={"Cache-Control": "no-store"})
+
+
 @app.post("/admin/users")
 def admin_create_user(
     request: Request,
@@ -7671,15 +7917,66 @@ def admin_create_user(
     if isinstance(user, RedirectResponse):
         return user
     if is_admin == 'on': require_permission(user, 'roles.manage')
-    new_user, setup_token = create_user_record(db, display_name, email, is_admin == "on", password)
+    try:
+        new_user, setup_token = create_user_record(
+            db, display_name, email, is_admin == "on", password, invited=not password.strip(),
+        )
+    except (WebFormError, IntegrityError) as error:
+        db.rollback()
+        failure = error if isinstance(error, WebFormError) else WebFormError(
+            "That display name or email is already in use.", status_code=409,
+        )
+        if enhanced_form(request):
+            raise failure
+        return templates.TemplateResponse(request, "admin.html", {
+            **admin_context(request, db, user, "users"),
+            "create_user_error": failure.detail,
+            "create_user_error_field": failure.field,
+            "create_user_name": display_name,
+            "create_user_email": email,
+            "create_user_is_admin": is_admin == "on",
+        }, status_code=failure.status_code, headers={"Cache-Control": "no-store"})
     audit(db, user, 'user', new_user.id, 'user.created', {}, {'display_name':new_user.display_name, 'roles':[r.id for r in new_user.roles]})
     db.commit()
     if setup_token:
-        return RedirectResponse(
-            url=f"/admin/users#setup_user={quote(new_user.display_name)}&setup_token={quote(setup_token)}",
-            status_code=303,
-        )
+        return admin_invitation_redirect(new_user, setup_token)
     return RedirectResponse(url="/admin/users?message=User%20created.", status_code=303)
+
+
+@app.post("/admin/users/{user_id}/email-invitation")
+def admin_email_user_invitation(
+    user_id: int, request: Request, invite_token: str = Form(""), email: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    user = db.scalar(select(User).where(
+        User.id == user_id, *pending_invite_filter(hash_secret(invite_token), utcnow()),
+    ).with_for_update())
+    if user is None:
+        raise WebFormError("This invitation is invalid or expired. Create a new invitation link.", status_code=404)
+    try:
+        address, settings = password_setup_invite_settings(db, email)
+        if user.email_normalized and user.email_normalized != address:
+            raise WebFormError("Use the email address already assigned to this invitation.", field="email")
+        user.email = address
+        user.email_normalized = address
+        db.flush()
+        if not send_password_setup_invite(db, user, invite_token, settings):
+            raise WebFormError("The invitation could not be emailed. Copy the link or try again.", status_code=502)
+        audit(db, actor, "user", user.id, "registration.invite_emailed", {}, {})
+        db.commit()
+    except (WebFormError, IntegrityError) as error:
+        db.rollback()
+        failure = error if isinstance(error, WebFormError) else WebFormError(
+            "That email address is already in use.", field="email", status_code=409,
+        )
+        if enhanced_form(request):
+            raise failure
+        return admin_invitation_redirect(user, invite_token, failure.detail)
+    return RedirectResponse("/admin/users?message=Invitation%20sent.", status_code=303,
+                            headers={"Cache-Control": "no-store"})
 
 
 @app.post("/admin/users/{user_id}")
@@ -7699,11 +7996,13 @@ def admin_update_user(
     if not (admin.can('users.edit') or admin.can('users.disable')):
         raise HTTPException(403,'User editing or account status permission required')
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or user.is_deleted:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id != admin.id and user.can('roles.manage'): require_permission(admin,'roles.manage')
     requested_active = user.is_active if is_active is None else is_active == 'on'
     if requested_active != user.is_active: require_permission(admin, 'users.disable')
+    if requested_active and user.registration_source in PENDING_INVITE_SOURCES:
+        raise WebFormError("The user must accept their invitation before the account can be enabled.")
     if is_admin is not None: require_permission(admin, 'roles.manage')
     before = {'display_name':user.display_name, 'email':user.email, 'active':user.is_active, 'roles':[r.id for r in user.roles]}
     clean_name = user.display_name if display_name is None else display_name.strip()
@@ -7731,7 +8030,12 @@ def admin_update_user(
     user.email = clean_email
     user.email_normalized = clean_email
     if clean_email != before["email"]:
-        user.email_verified_at = utcnow() if clean_email else None
+        if user.registration_source in PENDING_INVITE_SOURCES:
+            user.email_verified_at = None
+            user.reset_token_hash = None
+            user.reset_token_expires_at = None
+        else:
+            user.email_verified_at = utcnow() if clean_email else None
     if is_admin is not None:
         from app.models import PermissionRole
         user.roles = [db.scalar(select(PermissionRole).where(PermissionRole.name == ('Admin' if is_admin == 'on' else 'Player')))]
@@ -7751,6 +8055,97 @@ def admin_update_user(
     return RedirectResponse(url=f"/admin/users/{user.id}?tab=profile&message=User%20updated.", status_code=303)
 
 
+def user_delete_csrf_token(request: Request) -> str:
+    token = request.session.get("user_delete_csrf")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        request.session["user_delete_csrf"] = token
+    return token
+
+
+def delete_user_account(db: Session, actor: User, user_id: int) -> None:
+    lock_permissions(db)
+    require_permission(actor, "roles.manage")
+    require_permission(actor, "users.disable")
+    if actor.id == user_id:
+        raise WebFormError("You cannot delete the account you are signed in with.", status_code=409)
+    user = db.get(User, user_id)
+    if user is None or user.is_deleted:
+        raise HTTPException(404, "User not found")
+
+    # Retain the ID for authored puzzles, participation, and audit history.
+    was_active = user.is_active
+    user.display_name = unique_account_display_name(db, f"Deleted user {user.id}")
+    user.display_name_normalized = None
+    user.registration_source = DELETED_USER_SOURCE
+    user.is_active = False
+    user.is_admin = False
+    user.permissions_initialized = True
+    user.roles.clear()
+    user.account_groups.clear()
+    user.permission_overrides = {}
+    user.email = None
+    user.email_normalized = None
+    user.email_verified_at = None
+    user.email_verification_token_hash = None
+    user.email_verification_expires_at = None
+    user.email_verification_sent_at = None
+    user.pin_hash = None
+    user.password_hash = None
+    user.must_change_password = False
+    user.reset_token_hash = None
+    user.reset_token_expires_at = None
+    user.api_token_hash = None
+    user.api_token_prefix = ""
+    user.api_token_last_used_at = None
+    user.session_version = (user.session_version or 1) + 1
+    user.feed_tokens.clear()
+    user.push_subscriptions.clear()
+    user.notification_preference = None
+    user.puzzle_notifications.clear()
+    # Keep the external subject reserved so automatic provisioning cannot recreate its access.
+    for identity in user.oidc_identities:
+        identity.lifecycle_active = False
+        identity.user_disabled_by_lifecycle = False
+        identity.email = None
+        identity.display_name = ""
+        identity.claims = {}
+        identity.managed_role_grants.clear()
+        identity.managed_group_grants.clear()
+    try:
+        protect_last_admin(db)
+    except HTTPException as error:
+        db.rollback()
+        raise WebFormError("Keep at least one active administrator before deleting this account.",
+                           status_code=error.status_code) from error
+    audit(db, actor, "user", user.id, "user.deleted", {"active": was_active}, {})
+    db.commit()
+
+
+@app.post("/admin/users/{user_id}/delete")
+def admin_delete_user(
+    user_id: int, request: Request, csrf_token: str = Form(""),
+    confirmed: bool = Form(False), db: Session = Depends(get_db),
+):
+    actor = require_admin_user(request, db)
+    if isinstance(actor, RedirectResponse):
+        return actor
+    expected = request.session.get("user_delete_csrf")
+    if not expected or not csrf_token.isascii() or not hmac.compare_digest(expected, csrf_token):
+        raise WebFormError("This form expired. Reload the account page and try again.", status_code=403)
+    if not confirmed:
+        raise WebFormError("Confirm that you want to delete this user.", field="confirmed")
+    delete_user_account(db, actor, user_id)
+    return RedirectResponse("/admin/users?message=User%20deleted.", status_code=303)
+
+
+@app.delete("/api/users/{user_id}", status_code=204)
+def api_delete_user(user_id: int, request: Request, db: Session = Depends(get_db)):
+    actor = require_admin_api(request, db)
+    delete_user_account(db, actor, user_id)
+    return Response(status_code=204)
+
+
 @app.post("/admin/users/{user_id}/reset-password")
 def admin_reset_user_password(user_id: int, request: Request, db: Session = Depends(get_db)):
     admin = require_admin_user(request, db)
@@ -7762,9 +8157,11 @@ def admin_reset_user_password(user_id: int, request: Request, db: Session = Depe
     token = issue_password_setup_token(db, user)
     audit(db, admin, 'user', user.id, 'password.reset', {}, {})
     db.commit()
+    if user.registration_source in PENDING_INVITE_SOURCES:
+        return admin_invitation_redirect(user, token)
     return RedirectResponse(
         url=f"/admin/users#setup_user={quote(user.display_name)}&setup_token={quote(token)}",
-        status_code=303,
+        status_code=303, headers={"Cache-Control": "no-store"},
     )
 
 
@@ -7867,6 +8264,9 @@ async def admin_create_manual_puzzle(
             )
         puzzle = write_manual_puzzle(db, payload, user)
     except ValueError as error:
+        db.rollback()
+        if enhanced_form(request):
+            raise WebFormError(str(error)) from error
         return render_admin(request, db, "puzzle_edit", manual_form_error=str(error))
     return RedirectResponse(url=f"/admin/puzzles/{puzzle.id}/edit?message=Manual%20puzzle%20saved.", status_code=303)
 
@@ -7927,6 +8327,9 @@ async def admin_update_manual_puzzle(
             )
         puzzle = write_manual_puzzle(db, payload, user, puzzle)
     except ValueError as error:
+        db.rollback()
+        if enhanced_form(request):
+            raise WebFormError(str(error)) from error
         return render_admin(request, db, "puzzle_edit", selected_puzzle=puzzle, manual_form_error=str(error))
     return RedirectResponse(url=f"/admin/puzzles/{puzzle.id}/edit?message=Manual%20puzzle%20saved.", status_code=303)
 
@@ -8039,16 +8442,20 @@ async def admin_import_puzzles(
     user = require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    uploaded_text = ""
-    if upload is not None and upload.filename:
-        uploaded_text = (await upload.read(1_000_000 + 1)).decode("utf-8", errors="replace")
-        if len(uploaded_text) > 1_000_000:
-            raise HTTPException(status_code=400, detail="Uploaded puzzle file is too large")
     context = admin_context(request, db, user, "puzzles")
     request_id = import_request_id.strip()
-    if request_id and (len(request_id) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", request_id)):
-        raise HTTPException(422, "Import request identifier is invalid")
+    status = 200
     try:
+        if request_id and (len(request_id) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", request_id)):
+            status = 422
+            raise ValueError("Import request identifier is invalid. Reload the page and try again.")
+        uploaded_text = ""
+        if upload is not None and upload.filename:
+            content = await upload.read(1_000_001)
+            if len(content) > 1_000_000:
+                status = 400
+                raise ValueError("Uploaded puzzle file is too large. Choose a file of 1 MB or less.")
+            uploaded_text = content.decode("utf-8", errors="replace")
         items = parse_puzzle_import_items(
             source_text=uploaded_text or source_text,
             source_url=source_url,
@@ -8063,6 +8470,12 @@ async def admin_import_puzzles(
             idempotency_key=request_id,
         )
     except ValueError as error:
+        db.rollback()
+        context.update({
+            "import_source_text": source_text[:1_000_000],
+            "import_duplicate_policy": duplicate_policy,
+            "import_dry_run": dry_run,
+        })
         result = {
             "dry_run": dry_run,
             "errors": [str(error)],
@@ -8072,7 +8485,8 @@ async def admin_import_puzzles(
             "skipped": 0,
         }
     context["puzzle_import_result"] = result
-    return templates.TemplateResponse(request, "admin.html", context)
+    return templates.TemplateResponse(request, "admin.html", context, status_code=status,
+                                      headers={"Cache-Control": "no-store"})
 
 
 @app.post("/admin/puzzles/{puzzle_id}/guest-links", response_class=HTMLResponse)
@@ -8218,12 +8632,12 @@ async def admin_generate_puzzle(
         return user
     puzzle_type_config = get_puzzle_type(puzzle_type)
     if puzzle_type_config is None or not is_puzzle_type_enabled(db, puzzle_type):
-        raise HTTPException(status_code=400, detail="Unsupported puzzle type")
+        raise WebFormError("Choose an available puzzle type.", field="puzzle_type", status_code=400)
     needs_word_bank = "word_bank" in puzzle_type_config.source_requirements
     selected_bank_ids = bank_ids or ([bank_id] if bank_id else [])
     banks = word_banks_for_ids(db, selected_bank_ids) if needs_word_bank else []
     if needs_word_bank and not banks:
-        raise HTTPException(status_code=404, detail="Word bank not found")
+        raise WebFormError("Choose an available word bank.", field="bank_ids", status_code=404)
     generation_theme = ""
     if banks:
         generation_theme = word_bank_source_theme(banks)
@@ -8231,24 +8645,25 @@ async def admin_generate_puzzle(
         generation_theme = slugify(theme) if theme.strip() else puzzle_type_config.label
     form = await request.form()
     if 'auto_archive_at' in form: require_owned(user,'puzzles','schedule',user.id)
-    puzzle = create_puzzle_record(
-        PuzzleGenerateRequest(
-            puzzle_type=puzzle_type,
-            theme=generation_theme,
-            word_bank_slugs=[bank.slug for bank in banks],
-            difficulty=difficulty,
-            excluded_tag_ids=excluded_tag_ids,
-            seed=seed or None,
-            generation_options=generation_options_from_form(form),
-            completion_message=normalize_completion_message(completion_message),
-            visibility="unlisted" if visibility == "unlisted" else "public",
-            access_password=access_password,
-            publish_at=parse_local_datetime(publish_at, "Publication date/time") if publish_at.strip() else None,
-            offline_allowed=offline_allowed,
-        ),
-        db,
-        creator=user,
-        notify=False,
+    schedule_at, archive_at = generation_schedule(publish_at, auto_archive_at)
+    try:
+        completion_message = normalize_completion_message(completion_message)
+    except ValueError as error:
+        raise WebFormError(str(error), field="completion_message") from error
+    puzzle = create_web_puzzle_record(
+        db, user,
+        puzzle_type=puzzle_type,
+        theme=generation_theme,
+        word_bank_slugs=[bank.slug for bank in banks],
+        difficulty=difficulty,
+        excluded_tag_ids=excluded_tag_ids,
+        seed=seed or None,
+        generation_options=generation_options_from_form(form),
+        completion_message=completion_message,
+        visibility="unlisted" if visibility == "unlisted" else "public",
+        access_password=access_password,
+        publish_at=schedule_at,
+        offline_allowed=offline_allowed,
     )
     saved_puzzle = db.get(Puzzle, puzzle.id)
     if saved_puzzle is not None:
@@ -8257,9 +8672,6 @@ async def admin_generate_puzzle(
         saved_puzzle.category_id = category_id or source_category
         saved_puzzle.tags = tags_for_ids(db, tag_ids) if tag_ids else source_tags
         if 'auto_archive_at' in form and not puzzle_is_draft(saved_puzzle):
-            archive_at = parse_local_datetime(auto_archive_at or '', "Archive date/time")
-            if archive_at and saved_puzzle.publish_at and archive_at <= normalize_publish_at(saved_puzzle.publish_at):
-                raise HTTPException(422, "Auto-archive must be after scheduled publication")
             saved_puzzle.auto_archive_at = archive_at
         if puzzle_is_published(saved_puzzle):
             puzzle_notifications.queue_puzzle_publication(db, saved_puzzle)
@@ -9078,7 +9490,9 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
             "series_contexts": puzzle_series_contexts(db, puzzle, user, series_group),
             "error": error.detail,
         }, status_code=423)
-    users = [] if is_guest else db.scalars(select(User).order_by(User.display_name)).all()
+    users = [] if is_guest else db.scalars(select(User).where(
+        User.registration_source.is_distinct_from(DELETED_USER_SOURCE),
+    ).order_by(User.display_name)).all()
     attempts = [] if is_guest else db.scalars(
         select(PuzzleAttempt).where(PuzzleAttempt.puzzle_id == puzzle_id).order_by(desc(PuzzleAttempt.created_at)).limit(10)
     ).all()
@@ -9457,17 +9871,31 @@ def web_reset_puzzle(puzzle_id: str, request: Request, db: Session = Depends(get
 
 
 @app.post("/api/users")
-def create_user(payload: UserCreate, request: Request, db: Session = Depends(get_db)) -> dict[str, int | str | bool]:
+def create_user(payload: UserCreate, request: Request, response: Response,
+                db: Session = Depends(get_db)) -> dict[str, int | str | bool]:
     actor = require_admin_api(request, db)
-    user, setup_token = create_user_record(db, payload.display_name)
+    email, mail_settings = payload.email, None
+    if payload.email_invite:
+        email, mail_settings = password_setup_invite_settings(db, email, payload.password)
+    user, setup_token = create_user_record(
+        db, payload.display_name, email, password=payload.password, invited=not payload.password.strip(),
+    )
     audit(db, actor, 'user', user.id, 'user.created', {}, {'display_name':user.display_name,'roles':[r.id for r in user.roles]})
     db.commit()
-    return {
+    sent = bool(mail_settings is not None and setup_token and send_password_setup_invite(db, user, setup_token, mail_settings))
+    response.headers["Cache-Control"] = "no-store"
+    link = ""
+    if setup_token and not sent:
+        link = registration_invite_url(setup_token, db)
+    result = {
         "id": user.id,
-        "display_name": user.display_name,
+        "display_name": "" if user.registration_source == OPEN_NAME_INVITE_SOURCE else user.display_name,
         "requires_password_setup": bool(setup_token),
-        "setup_url": setup_url(setup_token, db) if setup_token else "",
+        "setup_url": link,
     }
+    if payload.email_invite:
+        result["invite_email_sent"] = sent
+    return result
 
 
 @app.get("/api/admin/oidc/providers")
@@ -10433,14 +10861,14 @@ def create_puzzle_record(
             selected_banks = word_banks_for_slugs(db, [payload.theme])
     word_bank = selected_banks[0] if len(selected_banks) == 1 else None
     if needs_word_bank and not selected_banks:
-        raise HTTPException(status_code=400, detail="This puzzle type requires a word bank source")
+        raise WebFormError("This puzzle type requires a word bank source", field="word_bank_slugs", status_code=400)
     generation_theme = word_bank_source_theme(selected_banks, payload.theme) if selected_banks else payload.theme
     excluded_tag_ids = set(payload.excluded_tag_ids)
     excluded_tags = tags_for_ids(db, payload.excluded_tag_ids)
     source_entries = combined_word_bank_entries(db, selected_banks, excluded_tag_ids) if selected_banks else []
     source_data = puzzle_type.source_builder(source_entries, payload.difficulty, excluded_tag_ids) if selected_banks else None
     if selected_banks and source_data is None:
-        raise HTTPException(status_code=400, detail="No usable words remain after archive, ban, and tag exclusions")
+        raise WebFormError("No usable words remain after archive, ban, and tag exclusions", status_code=400)
     if payload.puzzle_type == "word_search":
         source_data = {
             "words": source_data,
@@ -10486,7 +10914,7 @@ def create_puzzle_record(
     try:
         update_puzzle_access_password(puzzle, payload.access_password)
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise WebFormError(str(error), field="access_password") from error
     db.add(puzzle)
     db.flush()
     if creator is not None and not draft:

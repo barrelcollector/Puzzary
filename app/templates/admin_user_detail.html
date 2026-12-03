@@ -12,7 +12,7 @@
 <section class="user-tab-panel" role="tabpanel" id="user-panel-profile" aria-labelledby="user-tab-profile" data-user-panel="profile" {% if active_tab != 'profile' %}hidden{% endif %}>
 <h2>Profile</h2>
 {% if can_edit_target and (current_user.can('users.edit') or current_user.can('users.disable')) %}
-<form method="post" action="/admin/users/{{ managed_user.id }}">
+<form method="post" action="/admin/users/{{ managed_user.id }}" data-web-form>
 <label>Display name<input name="display_name" value="{{ managed_user.display_name }}" {% if not current_user.can('users.edit') %}readonly{% endif %} required></label>
 <label>Email<input name="email" type="email" value="{{ managed_user.email or '' }}" {% if not current_user.can('users.edit') %}readonly{% endif %}></label>
 {% if current_user.can('users.disable') %}
@@ -22,6 +22,17 @@
 <button>Save Profile</button>
 </form>
 {% else %}<p>{{ managed_user.email or 'No email' }}</p>{% endif %}
+{% if delete_user_csrf %}
+<details class="panel">
+  <summary>Delete user</summary>
+  <p>Deletes this account and revokes its sign-in access. Puzzles and activity history are retained under a deleted-user label.</p>
+  <form method="post" action="/admin/users/{{ managed_user.id }}/delete" data-web-form>
+    <input type="hidden" name="csrf_token" value="{{ delete_user_csrf }}">
+    <label class="check-row"><input type="checkbox" name="confirmed" value="true" required> I want to permanently delete this account</label>
+    <button type="submit" class="danger-button">Delete user</button>
+  </form>
+</details>
+{% endif %}
 </section>
 <section class="user-tab-panel" role="tabpanel" id="user-panel-access" aria-labelledby="user-tab-access" data-user-panel="access" {% if active_tab != 'access' %}hidden{% endif %}>
 <h2>Access</h2>
@@ -58,7 +69,8 @@
 {% if current_user.can('roles.manage') %}<form method="post" action="/admin/users/{{ managed_user.id }}/permissions/reset"><button class="ghost-button">Reset to Role Defaults</button></form>{% endif %}
 </section>
 <section class="user-tab-panel" role="tabpanel" id="user-panel-security" aria-labelledby="user-tab-security" data-user-panel="security" {% if active_tab != 'security' %}hidden{% endif %}><h2>Authentication and Security</h2>
-{% for capability, endpoint, label, heading, value in [('users.reset','reset-password','Reset Password','Password','Setup required' if managed_user.must_change_password or not managed_user.password_hash else 'Configured'),('users.sessions','revoke-sessions','Revoke Sessions','Sessions','Last login: ' ~ (managed_user.last_login_at or 'Never')),('users.tokens','api-token','Rotate API Token','API token',(managed_user.api_token_prefix ~ '...') if managed_user.api_token_prefix else 'Not configured')] %}
+{% set reset_label = 'Create new invitation link' if managed_user.registration_source in ('admin_invite', 'admin_invite_open') else 'Reset Password' %}
+{% for capability, endpoint, label, heading, value in [('users.reset','reset-password',reset_label,'Password','Setup required' if managed_user.must_change_password or not managed_user.password_hash else 'Configured'),('users.sessions','revoke-sessions','Revoke Sessions','Sessions','Last login: ' ~ (managed_user.last_login_at or 'Never')),('users.tokens','api-token','Rotate API Token','API token',(managed_user.api_token_prefix ~ '...') if managed_user.api_token_prefix else 'Not configured')] %}
 <div class="user-security-row"><div><h3>{{ heading }}</h3><p class="muted">{{ value }}</p></div>
 {% if can_edit_target and current_user.can(capability) %}<form method="post" action="/admin/users/{{ managed_user.id }}/{{ endpoint }}"><button class="ghost-button">{{ label }}</button></form>{% endif %}</div>
 {% endfor %}

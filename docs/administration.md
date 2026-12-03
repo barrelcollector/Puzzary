@@ -18,6 +18,24 @@ registration](public-registration.md) under **Admin > Settings**. Do not remove
 the last active account with the permissions needed to administer users, roles,
 and server settings.
 
+In **Add User**, enter a username and password to create the account immediately.
+Leave the password blank to create a one-time setup link. After creating it,
+choose **Copy link** or **Share via email**. An email address is required only
+for email delivery. If you entered a username, the recipient keeps it. If you
+left it blank, the recipient chooses their own. Setup links expire after 24
+hours and work with public self-registration off.
+
+API clients can set `email` and `email_invite` on `POST /api/users` to have
+Puzzary send the link and check `invite_email_sent` in the response.
+
+To delete an account, open it under **Admin > Users**, expand **Delete user**,
+and confirm. This clears the user's login credentials, email, and account
+access, and retains authored puzzles and activity under a deleted-user label.
+Use **Enabled** in the profile for a reversible suspension. Deletion requires
+both user-disable and role-management permissions and cannot delete the signed-in
+account or the last active administrator. Authorized API clients can use
+`DELETE /api/users/{id}`.
+
 Roles provide reusable permission sets. Per-account allows and denies refine
 those sets, with an explicit deny taking precedence. Review the effective
 permission preview before saving elevated access.

@@ -53,6 +53,8 @@ def permission_user_page(user_id: int, request: Request, db=Depends(get_db)):
         'permission_groups':groups(), 'inherited':inherited, 'effective':effective_permissions(user),
         'dangerous':DANGEROUS, 'events':events,
         'active_tab': request.query_params.get('tab') if request.query_params.get('tab') in {'profile', 'access', 'security', 'activity'} else 'profile',
+        'delete_user_csrf': core().user_delete_csrf_token(request)
+        if actor.id != user_id and actor.can('roles.manage') and actor.can('users.disable') else '',
         'activity': account_activity(db, user, viewer=actor) if actor.can('activity.view') else None,
         'oidc_identities': [
             {'identity': identity, 'provider': db.get(OIDCProvider, identity.provider_id)}
@@ -70,7 +72,7 @@ async def save_user_permissions(user_id: int, request: Request, db=Depends(get_d
     if isinstance(actor, RedirectResponse): return actor
     lock_permissions(db); require(actor, 'roles.manage')
     user = db.get(User, user_id)
-    if not user: raise HTTPException(404, 'User not found')
+    if not user or user.is_deleted: raise HTTPException(404, 'User not found')
     before = state(user)
     if request.url.path.endswith('/reset'):
         user.permission_overrides = {}
