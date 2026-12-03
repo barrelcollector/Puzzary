@@ -292,7 +292,7 @@ def authorize_request(request, db, user, administrative=False):
         if issue: require_owned(user,'issues',action,issue.created_by_id)
         else: require(user,'issues.edit.own')
         return
-    if path.startswith('/admin/series'):
+    if path.startswith('/admin/series') or name == 'api_set_public_share_preview':
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return

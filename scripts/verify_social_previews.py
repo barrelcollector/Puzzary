@@ -1,0 +1,177 @@
+"""Verify anonymous share pages, preview permissions, and cache invalidation."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+from qa_runtime import qa_directory
+
+root = qa_directory("social-previews")
+database = root / "previews.sqlite"
+database.unlink(missing_ok=True)
+os.environ.update({
+    "DATABASE_URL": f"sqlite:///{database.as_posix()}",
+    "APP_BASE_URL": "http://localhost:8828",
+    "SESSION_SECRET": "isolated-social-preview-test",
+    "UPLOAD_DIR": str(root / "uploads"),
+})
+
+from itsdangerous import TimestampSigner
+from PIL import Image
+from playwright.sync_api import Error, sync_playwright
+
+from app.database import SessionLocal
+from app.main import SESSION_SECRET, hash_password, hash_secret, issue_api_token
+from app.models import AppSetting, Puzzle, PuzzleGuestLink, PuzzleSeries, PuzzleSeriesEntry, User
+from app.schema_migrations import upgrade_database
+from app.social_previews import CARD_SIZE, SocialPreview, puzzle_artwork, render_card
+
+
+upgrade_database()
+now = datetime.now(timezone.utc)
+title = 'Lake & <trees> "at dusk"'
+origin = "https://puzzles.example.test"
+with SessionLocal() as db:
+    owner = User(
+        display_name="Preview Admin", is_admin=True, is_active=True, session_version=1,
+        password_hash=hash_password("Isolated-preview-123"),
+    )
+    db.add(owner)
+    db.flush()
+    token = issue_api_token(db, owner)
+    session = base64.b64encode(json.dumps({"user_id": owner.id, "session_version": 1}).encode())
+    cookie = TimestampSigner(SESSION_SECRET).sign(session).decode()
+    db.add(AppSetting(key="public_base_url", value=origin))
+
+    for puzzle_id, options in {
+        "scenic": {"title": title},
+        "legacy": {"public_share_preview": False},
+        "private": {"puzzle_metadata": {"visibility": "unlisted"}},
+        "hidden": {"puzzle_metadata": {"hidden": True}},
+        "draft": {"puzzle_metadata": {"draft": True}},
+        "scheduled": {"publish_at": now + timedelta(days=1)},
+        "archived": {"archived_at": now},
+        "due": {"auto_archive_at": now},
+        "password": {"access_password_hash": "test-password-hash"},
+        "locked": {},
+    }.items():
+        values = {"title": f"Secret {puzzle_id}", "public_share_preview": True} | options
+        db.add(Puzzle(
+            id=puzzle_id, puzzle_type="maze", theme="Private theme", difficulty="easy",
+            created_by_id=owner.id, prompt="Private prompt", print_payload={}, play_payload={},
+            solution_payload={"solution": "Private solution"}, **values,
+        ))
+    db.add(PuzzleSeries(
+        id="landscapes", title="Landscapes & Water", description="Scenic puzzles.",
+        public_share_preview=True, require_previous=True, created_by_id=owner.id,
+    ))
+    db.flush()
+    db.add_all([
+        PuzzleSeriesEntry(series_id="landscapes", puzzle_id="scenic", position=1),
+        PuzzleSeriesEntry(series_id="landscapes", puzzle_id="locked", position=2),
+        PuzzleGuestLink(id="invitation", puzzle_id="legacy", token_hash=hash_secret("test-invitation"),
+                        created_by_id=owner.id),
+    ])
+    db.commit()
+
+artwork_source = BytesIO()
+Image.new("RGB", (200, 200), "#ff3333").save(artwork_source, "PNG")
+artwork = puzzle_artwork(lambda _: artwork_source.getvalue(), {})
+assert artwork is not None
+assert puzzle_artwork(lambda _: b"https://invalid.test/image.png", {}) is None
+with Image.open(BytesIO(render_card(SocialPreview(title, "Maze", origin, artwork)))) as rendered:
+    assert rendered.size == CARD_SIZE
+    assert rendered.getpixel((928, 315)) == (255, 51, 51)
+
+base = "http://127.0.0.1:8828"
+server = subprocess.Popen([
+    sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+    "--port", "8828", "--root-path", "/games", "--no-access-log",
+])
+try:
+    with sync_playwright() as playwright:
+        anonymous = playwright.request.new_context(base_url=base)
+        admin = playwright.request.new_context(base_url=base, extra_http_headers={"Cookie": f"session={cookie}"})
+        api = playwright.request.new_context(base_url=base, extra_http_headers={"Authorization": f"Bearer {token}"})
+        for _ in range(120):
+            try:
+                if anonymous.get("/health").ok:
+                    break
+            except Error:
+                pass
+            time.sleep(0.1)
+        else:
+            raise AssertionError("Server did not start")
+
+        preview_path = "/puzzles/scenic/share"
+        response = anonymous.get(preview_path + "?invite=private-token", headers={
+            "Host": "untrusted.example.test", "X-Forwarded-Host": "forged.example.test",
+            "X-Forwarded-Prefix": "/forged", "X-Forwarded-Proto": "http",
+        })
+        html = response.text()
+        canonical = f"{origin}/games{preview_path}"
+        assert response.ok and response.headers["cache-control"] == "no-store", html
+        assert f'<link rel="canonical" href="{canonical}">' in html
+        assert 'property="og:title" content="Lake &amp; &lt;trees&gt; &#34;at dusk&#34;"' in html
+        assert 'property="og:description" content="Maze puzzle on Puzzary."' in html
+        assert 'name="twitter:card" content="summary_large_image"' in html
+        assert 'href="/games/puzzles/scenic"' in html
+        assert all(value not in html for value in ("Private ", "private-token", "untrusted.", "forged"))
+        image_url = re.search(r'property="og:image" content="([^"]+)"', html)[1]
+        assert image_url.startswith(f"{canonical}/card.png?v=")
+        image_path = image_url.removeprefix(origin + "/games")
+        png = anonymous.get(image_path)
+        assert png.ok and png.headers["content-type"] == "image/png"
+        with Image.open(BytesIO(png.body())) as image:
+            assert image.size == CARD_SIZE and image.format == "PNG"
+
+        play = anonymous.get("/puzzles/scenic", max_redirects=0)
+        assert play.status == 303 and "/login?return_to=" in play.headers["location"]
+        assert 'property="og:title" content="Puzzary"' in anonymous.get("/puzzles/scenic").text()
+        invite = anonymous.get("/share/test-invitation")
+        assert invite.ok and "og:url" not in invite.text()
+        assert f'property="og:image" content="{origin}/games/static/brand/puzzary-512.png"' in invite.text()
+        assert 'property="og:title" content="Puzzary"' in invite.text()
+
+        private_body = anonymous.get("/puzzles/missing/share").text()
+        for puzzle_id in ("legacy", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
+            path = f"/puzzles/{puzzle_id}/share"
+            result = anonymous.get(path)
+            assert result.status == 404 and result.text() == private_body, puzzle_id
+            assert anonymous.get(path + "/card.png?v=old").status == 404, puzzle_id
+        series = anonymous.get("/series/landscapes/share")
+        assert series.ok and "Landscapes &amp; Water" in series.text()
+        assert "Scenic puzzles." in series.text() and "Secret locked" not in series.text()
+        assert anonymous.get("/series/landscapes/share/card.png").ok
+        assert anonymous.put("/api/puzzles/scenic/share-preview", data={"enabled": False}).status in {401, 403}
+        puzzle_settings = admin.get("/admin/puzzles")
+        series_settings = admin.get("/admin/series/landscapes")
+        assert puzzle_settings.ok and 'name="public_share_preview"' in puzzle_settings.text()
+        assert series_settings.ok and 'name="public_share_preview"' in series_settings.text()
+
+        with SessionLocal() as db:
+            db.get(Puzzle, "scenic").title = "Renamed landscape"
+            db.commit()
+        renamed = anonymous.get(preview_path).text()
+        assert "Renamed landscape" in renamed and image_url not in renamed
+        settings = admin.post("/admin/puzzles/scenic/metadata", form={"public_share_preview": "false"}, max_redirects=0)
+        assert settings.status == 303, settings.text()
+        assert anonymous.get(image_path).status == 404
+        settings = api.put("/api/puzzles/scenic/share-preview", data={"enabled": True})
+        assert settings.ok and settings.json() == {"enabled": True, "url": canonical}, settings.text()
+        assert anonymous.get(preview_path).ok
+        settings = api.put("/api/series/landscapes/share-preview", data={"enabled": False})
+        assert settings.ok and settings.json() == {"enabled": False, "url": None}, settings.text()
+        assert anonymous.get("/series/landscapes/share/card.png").status == 404
+finally:
+    server.terminate()
+    server.wait(timeout=15)
+
+print("PASS: public social cards, generic restricted previews, proxy URLs, archive and series gates, and preview revocation")

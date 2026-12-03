@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Table, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Table, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -379,6 +379,7 @@ class Puzzle(Base):
     prompt: Mapped[str] = mapped_column(Text, default="")
     completion_message: Mapped[str] = mapped_column(Text, default="")
     access_password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    public_share_preview: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     print_payload: Mapped[dict] = mapped_column(JSON)
     play_payload: Mapped[dict] = mapped_column(JSON)
     solution_payload: Mapped[dict] = mapped_column(JSON)
@@ -492,6 +493,7 @@ class PuzzleSeries(Base):
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
     title: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text, default="")
+    public_share_preview: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     require_previous: Mapped[bool] = mapped_column(Boolean, default=False)
     group_progression: Mapped[str] = mapped_column(String(16), default="shared")
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
