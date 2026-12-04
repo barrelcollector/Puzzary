@@ -31,6 +31,19 @@
       {% if updates.notice %}<button class="ghost-button" name="action" value="dismiss" type="submit">Dismiss this version</button>{% endif %}
     </div>
   </form>
+  {% if updates.installer.message %}
+    <p class="notice{% if updates.installer.phase in ['failed', 'rollback_failed'] %} danger{% endif %}" role="status">
+      {% if updates.installer.target %}{{ updates.installer.target }} · {% endif %}{{ updates.installer.message }}
+    </p>
+  {% endif %}
+  {% if updates.available and updates.installer.ready and not updates.installer.busy %}
+    <form method="post" action="/admin/settings/core-updates" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="target" value="{{ updates.latest }}">
+      <p>The host will back up your data and restart Puzzary. In-progress sessions may disconnect briefly.</p>
+      <button name="action" value="install" type="submit">Install update {{ updates.latest }}</button>
+    </form>
+  {% endif %}
   <form method="post" action="/admin/settings/core-updates" data-web-form>
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <label class="check-row"><input name="enabled" type="checkbox" value="true" {% if updates.enabled %}checked{% endif %}> Check GitHub automatically</label>
@@ -43,7 +56,12 @@
     <label>Check interval in hours <input name="hours" type="number" min="1" max="168" value="{{ updates.hours }}" required></label>
     <button name="action" value="save" type="submit">Save update preferences</button>
   </form>
-  {% if updates.install_method == "unraid" %}
+  {% if updates.available and not updates.installer.ready and not updates.installer.busy %}
+    <p>Installing from this page requires a running <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/unraid.md#optional-core-update-installer">host updater</a>.</p>
+  {% endif %}
+  {% if updates.installer.ready or updates.installer.busy %}
+    <p>Updates are installed by the configured host updater.</p>
+  {% elif updates.install_method == "unraid" %}
     <p>Back up your database and app data, then edit the repository tag in the Docker Manager template. <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/unraid.md#upgrades-and-backups">Unraid upgrade steps</a></p>
   {% elif updates.install_method in ("compose", "source") %}
     <p>Back up your database and app data before {% if updates.install_method == "source" %}rebuilding from the new release tag{% else %}changing the image version and pulling it with Compose{% endif %}. <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md#schema-migrations-and-upgrades">Docker upgrade steps</a></p>

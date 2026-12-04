@@ -1,4 +1,4 @@
-"""Discover Core releases without involving the plugin catalog or installer."""
+"""Check official Core releases and dispatch upgrades to an opt-in host updater."""
 from __future__ import annotations
 
 import asyncio
@@ -14,9 +14,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request as GitHubRequest, urlopen
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from app.core_update_install import installer_status, queue_install
 from app.database import SessionLocal, get_db
 from app.native_auth import csrf_token, require_csrf
 from app.permissions import require
@@ -179,6 +180,7 @@ def update_status(db):
         "retry_at": datetime.fromtimestamp(cache["retry_at"], timezone.utc) if cache.get("retry_at", 0) > time.time() else None,
         "error": cache.get("error", ""), "release_url": f"{RELEASES}/tag/{quote(tag, safe='')}" if tag else RELEASES,
         "install_method": os.getenv("PUZZARY_INSTALL_METHOD", ""),
+        "installer": installer_status(),
     }
 
 
@@ -196,7 +198,8 @@ def settings_page(request: Request, db=Depends(get_db)):
 @router.post(PAGE)
 def change_settings(request: Request, background: BackgroundTasks, csrf: str = Form(""),
                     action: str = Form("save"), enabled: bool = Form(False), hours: int = Form(24),
-                    channel: str = Form("stable"), db=Depends(get_db, scope="function")):
+                    channel: str = Form("stable"), target: str = Form(""),
+                    db=Depends(get_db, scope="function")):
     user = core().require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
@@ -206,6 +209,9 @@ def change_settings(request: Request, background: BackgroundTasks, csrf: str = F
     if action == "check":
         background.add_task(check, manual=True)
         return RedirectResponse(f"{PAGE}?checking=1", status_code=303)
+    if action == "install":
+        queue_install(update_status(db), target)
+        return RedirectResponse(PAGE, status_code=303)
     if action == "dismiss":
         status = update_status(db)
         if status["available"]:
@@ -219,3 +225,23 @@ def change_settings(request: Request, background: BackgroundTasks, csrf: str = F
     core().set_app_setting(db, SETTINGS, json.dumps(settings))
     db.commit()
     return RedirectResponse(PAGE, status_code=303)
+
+
+def require_update_api_token(request: Request, db):
+    user = core().api_user_from_token(request, db)
+    if user is None:
+        raise WebFormError("API token required.", status_code=401)
+    require(user, "api.use")
+    require(user, "settings.manage")
+
+
+@router.get("/api/core/updates")
+def api_core_update_status(request: Request, db=Depends(get_db)):
+    require_update_api_token(request, db)
+    return update_status(db)
+
+
+@router.post("/api/core/updates/install", status_code=202)
+def api_core_update_install(request: Request, target: str = Body(embed=True), db=Depends(get_db)):
+    require_update_api_token(request, db)
+    return {"id": queue_install(update_status(db), target), "target": target}

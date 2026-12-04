@@ -173,6 +173,13 @@ visible during an outage. For a network-isolated installation, disable
 automatic checks in the UI or set the initial environment default
 `PUZZARY_CORE_UPDATE_CHECKS=false`.
 
+On installations with the [host updater](unraid.md#optional-core-update-installer),
+**Install update** appears when a newer release is available. It sends the chosen
+version to the host and shows the status on this page. The host validates the
+release, takes backups, and restarts Puzzary. The corresponding admin-token
+endpoints are `GET /api/core/updates` and `POST /api/core/updates/install`
+with a JSON body such as `{"target":"v0.1.0-beta.3"}`.
+
 ## API access
 
 API tokens are shown once and stored only as hashes. Give automation accounts
