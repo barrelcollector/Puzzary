@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Container version="2">
+  <Name>Puzzary</Name>
+  <Repository>ghcr.io/barrelcollector/puzzary:v0.1.0-beta.1</Repository>
+  <Registry>https://ghcr.io/barrelcollector/puzzary</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/barrelcollector/Puzzary/issues</Support>
+  <Project>https://github.com/barrelcollector/Puzzary</Project>
+  <Overview>Self-hosted puzzle library for creating, playing, and printing puzzles. Requires a reachable PostgreSQL 16 database and unique credentials.</Overview>
+  <Category>Tools:Utilities</Category>
+  <Icon>https://raw.githubusercontent.com/barrelcollector/Puzzary/main/app/static/brand/puzzary-192.png</Icon>
+  <WebUI>http://[IP]:[PORT:8790]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/barrelcollector/Puzzary/main/templates/puzzary.xml</TemplateURL>
+  <Config Name="WebUI port" Target="8790" Default="8790" Mode="tcp" Description="Host port for the Puzzary web interface." Type="Port" Display="always" Required="true" Mask="false">8790</Config>
+  <Config Name="App data" Target="/data" Default="/mnt/user/appdata/puzzary" Mode="rw" Description="Persistent uploads, puzzle modules, and other application files." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/puzzary</Config>
+  <Config Name="PostgreSQL URL" Target="DATABASE_URL" Default="" Mode="" Description="Use postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE and URL-encode special characters in credentials." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Session secret" Target="SESSION_SECRET" Default="" Mode="" Description="Generate a unique random secret and keep it with your protected backups." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Public base URL" Target="APP_BASE_URL" Default="" Mode="" Description="Enter the browser-facing URL, including the host port when needed." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Initial administrator" Target="PUZZARY_BOOTSTRAP_ADMIN_NAME" Default="admin" Mode="" Description="User name for the one-time setup link." Type="Variable" Display="advanced" Required="false" Mask="false">admin</Config>
+  <Config Name="Trusted reverse proxies" Target="PUZZARY_TRUSTED_PROXIES" Default="" Mode="" Description="Proxy IP addresses or CIDRs allowed to supply forwarded headers." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Deployment type" Target="PUZZARY_INSTALL_METHOD" Default="unraid" Mode="" Description="Selects Unraid instructions on the Core updates screen." Type="Variable" Display="advanced" Required="false" Mask="false">unraid</Config>
+</Container>

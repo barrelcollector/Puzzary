@@ -195,6 +195,7 @@ from app.oidc import (
 )
 from app.social_previews import PREVIEW_HEADERS, SocialPreview, puzzle_artwork, render_card
 from app import native_auth
+from app import core_updates
 from app.version import __version__
 from app.web_errors import (
     WebFormError, enhanced_form, form_redirect, handle_http_error,
@@ -289,6 +290,7 @@ app.include_router(groups_router)
 from app.permission_admin import router as permission_router
 app.include_router(permission_router)
 app.include_router(native_auth.router)
+app.include_router(core_updates.router)
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
 for plugin in list_puzzle_types():
@@ -427,10 +429,14 @@ async def startup() -> None:
     app.state.dictionary_sync_task = asyncio.create_task(dictionary_import_source_loop())
     app.state.notification_task = asyncio.create_task(puzzle_notifications.notification_loop())
     app.state.registration_cleanup_task = asyncio.create_task(registration_cleanup_loop())
+    app.state.core_update_task = asyncio.create_task(core_updates.check_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    update_task = getattr(app.state, "core_update_task", None)
+    if update_task is not None:
+        update_task.cancel()
     task = getattr(app.state, "auto_archive_task", None)
     if task is not None:
         task.cancel()
@@ -6880,6 +6886,7 @@ def admin_context(
         "user_invite_email_available": section == "users" and user.can("users.create")
         and registration_mail_ready(db) and registration_public_url_safe(db),
         "dashboard_review": dashboard_review,
+        "core_updates": core_updates.update_status(db) if section == "dashboard" and user.can("settings.manage") else None,
         "selected_word": selected_word,
         "selected_word_bank": selected_word_bank,
         "selected_tag": selected_tag,

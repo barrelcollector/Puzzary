@@ -1,0 +1,58 @@
+services:
+  app:
+    image: "${PUZZARY_IMAGE:-ghcr.io/barrelcollector/puzzary:v${PUZZARY_VERSION:?Set PUZZARY_VERSION to a supported release}}"
+    restart: unless-stopped
+    ports:
+      - "${PUZZARY_BIND_ADDRESS:-127.0.0.1}:${PUZZARY_PORT:-8790}:${PUZZARY_PORT:-8790}"
+    environment:
+      PUZZARY_INSTALL_METHOD: compose
+      PUZZARY_CORE_UPDATE_CHECKS: "${PUZZARY_CORE_UPDATE_CHECKS:-true}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-puzzary}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-puzzary}}"
+      APP_BASE_URL: "${APP_BASE_URL:-http://localhost:8790}"
+      UPLOAD_DIR: "/data/uploads"
+      SESSION_SECRET: "${SESSION_SECRET:?Set SESSION_SECRET}"
+      PUZZARY_BOOTSTRAP_ADMIN_NAME: "${PUZZARY_BOOTSTRAP_ADMIN_NAME:-admin}"
+      GROUP_HOST_RECONNECT_GRACE_SECONDS: "${GROUP_HOST_RECONNECT_GRACE_SECONDS:-30}"
+      PUZZARY_HOST: "${PUZZARY_HOST:-0.0.0.0}"
+      PUZZARY_PORT: "${PUZZARY_PORT:-8790}"
+      PUZZARY_TLS_CERT_FILE: "${PUZZARY_TLS_CERT_FILE:-}"
+      PUZZARY_TLS_KEY_FILE: "${PUZZARY_TLS_KEY_FILE:-}"
+      PUZZARY_TLS_KEY_PASSWORD: "${PUZZARY_TLS_KEY_PASSWORD:-}"
+      PUZZARY_TRUSTED_PROXIES: "${PUZZARY_TRUSTED_PROXIES:-}"
+      PUZZARY_HTTPS_REDIRECT: "${PUZZARY_HTTPS_REDIRECT:-false}"
+      PUZZARY_SECURE_COOKIES: "${PUZZARY_SECURE_COOKIES:-auto}"
+      PUZZARY_VAPID_PRIVATE_KEY: "${PUZZARY_VAPID_PRIVATE_KEY:-}"
+      PUZZARY_VAPID_SUBJECT: "${PUZZARY_VAPID_SUBJECT:-mailto:notifications@puzzary.local}"
+      PUZZARY_PUSH_LOOP_SECONDS: "${PUZZARY_PUSH_LOOP_SECONDS:-10}"
+      PUZZARY_PLUGIN_DIR: "${PUZZARY_PLUGIN_DIR:-/data/plugins}"
+      PUZZARY_PLUGIN_GITHUB_TOKEN: "${PUZZARY_PLUGIN_GITHUB_TOKEN:-}"
+    volumes:
+      - ${PUZZARY_DATA_DIR:-./data}:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import http.client, os, ssl; port = int(os.getenv('PUZZARY_PORT', '8790')); connection = http.client.HTTPSConnection('127.0.0.1', port, timeout=4, context=ssl._create_unverified_context()) if os.getenv('PUZZARY_TLS_CERT_FILE') else http.client.HTTPConnection('127.0.0.1', port, timeout=4); connection.request('GET', '/health'); raise SystemExit(0 if connection.getresponse().status in (200, 307, 308) else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-puzzary}"
+      POSTGRES_USER: "${POSTGRES_USER:-puzzary}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+    volumes:
+      - ${PUZZARY_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12

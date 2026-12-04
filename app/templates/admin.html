@@ -29,6 +29,9 @@
           <a class="button-link" href="{{ '/admin/generate' if current_user.can('puzzles.generate') else '/admin/generate?mode=manual' }}">Create Puzzle</a>
         </span>{% endif %}
       </section>
+      {% if core_updates and core_updates.notice %}
+        <p class="notice" role="status">Puzzary {{ core_updates.latest }} is available. <a href="/admin/settings/core-updates">Review the update</a></p>
+      {% endif %}
       <div class="metric-grid">
         <a class="metric-card" href="/admin/puzzles"><strong>{{ puzzle_totals.all }}</strong><span>Total puzzles</span></a>
         <a class="metric-card" href="/admin/puzzles"><strong>{{ puzzle_totals.live }}</strong><span>Live puzzles</span></a>
@@ -1657,6 +1660,7 @@
         <div>
           <h1>Settings</h1>
           {% if current_user.can('settings.manage') %}<a class="ghost-link" href="/admin/settings/native-auth">Local MFA policy</a>{% endif %}
+          {% if current_user.can('settings.manage') %}<a class="ghost-link" href="/admin/settings/core-updates">Core updates</a>{% endif %}
           <p class="muted">Configure public links used by QR codes, print previews, setup links, and API responses.</p>
         </div>
         {% if current_user.can('settings.manage') %}<a class="button-link ghost-button" href="/admin/setup">Configuration checklist</a>{% endif %}

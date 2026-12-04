@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Core updates - Puzzary{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <h1>Core updates</h1>
+  <p><a href="/admin/settings">Back to settings</a></p>
+  <dl>
+    <dt>Installed version</dt><dd>{{ updates.installed }}</dd>
+    <dt>Latest on this channel</dt><dd>{{ updates.latest or ("No release published on this channel" if updates.checked_at else "Waiting for a successful check") }}</dd>
+    <dt>Last check attempt</dt><dd>{{ local_datetime_label(updates.attempted_at) if updates.attempted_at else "Never" }}</dd>
+    <dt>Last successful check</dt><dd>{{ local_datetime_label(updates.checked_at) if updates.checked_at else "Never" }}</dd>
+  </dl>
+  {% if request.query_params.get("checking") %}
+    <p class="notice" role="status">Check requested. Reload this page in a moment to see the result.</p>
+  {% endif %}
+  {% if updates.error %}<p class="notice danger">{{ updates.error }}</p>{% endif %}
+  {% if updates.retry_at %}<p>Retry available at {{ local_datetime_label(updates.retry_at) }}.</p>{% endif %}
+  {% if not updates.installed_known %}
+    <p>The installed version could not be compared automatically.</p>
+  {% elif updates.available %}
+    <p>An update is available. <a href="{{ updates.release_url }}">Read the release notes</a>.</p>
+  {% elif updates.ahead %}
+    <p>This installation is ahead of the selected release channel.</p>
+  {% elif updates.latest %}
+    <p>This installation is up to date on the selected channel.</p>
+  {% endif %}
+  <form method="post" action="/admin/settings/core-updates">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="action-row">
+      <button name="action" value="check" type="submit" {% if updates.retry_at %}disabled{% endif %}>Check for updates</button>
+      {% if updates.notice %}<button class="ghost-button" name="action" value="dismiss" type="submit">Dismiss this version</button>{% endif %}
+    </div>
+  </form>
+  <form method="post" action="/admin/settings/core-updates" data-web-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label class="check-row"><input name="enabled" type="checkbox" value="true" {% if updates.enabled %}checked{% endif %}> Check GitHub automatically</label>
+    <label>Release channel
+      <select name="channel">
+        <option value="stable" {% if updates.channel == "stable" %}selected{% endif %}>Stable</option>
+        <option value="prerelease" {% if updates.channel == "prerelease" %}selected{% endif %}>Stable and prereleases</option>
+      </select>
+    </label>
+    <label>Check interval in hours <input name="hours" type="number" min="1" max="168" value="{{ updates.hours }}" required></label>
+    <button name="action" value="save" type="submit">Save update preferences</button>
+  </form>
+  {% if updates.install_method == "unraid" %}
+    <p>Back up your database and app data, then edit the repository tag in the Docker Manager template. <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/unraid.md#upgrades-and-backups">Unraid upgrade steps</a></p>
+  {% elif updates.install_method in ("compose", "source") %}
+    <p>Back up your database and app data before {% if updates.install_method == "source" %}rebuilding from the new release tag{% else %}changing the image version and pulling it with Compose{% endif %}. <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md#schema-migrations-and-upgrades">Docker upgrade steps</a></p>
+  {% else %}
+  <p>Back up your database and app data before updating. Follow the instructions for
+    <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md#schema-migrations-and-upgrades">Docker Compose or source builds</a>
+    or <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/unraid.md#upgrades-and-backups">Unraid Docker Manager</a>.</p>
+  {% endif %}
+</section>
+{% endblock %}

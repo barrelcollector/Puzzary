@@ -1,0 +1,10 @@
+services:
+  app:
+    environment:
+      PUZZARY_INSTALL_METHOD: source
+    image: "${PUZZARY_BUILD_IMAGE:-puzzary-source:${PUZZARY_VERSION:?Set PUZZARY_VERSION from VERSION}}"
+    pull_policy: build
+    build:
+      context: .
+      args:
+        PUZZARY_VERSION: "${PUZZARY_VERSION:?Set PUZZARY_VERSION from VERSION}"

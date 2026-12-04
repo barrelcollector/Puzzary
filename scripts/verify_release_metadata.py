@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -26,11 +27,24 @@ for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
 assert env_values["PUZZARY_VERSION"] == version
 
 dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+source_build = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
 assert "COPY VERSION ./VERSION" in dockerfile
 assert "ARG PUZZARY_VERSION" in dockerfile
 assert 'org.opencontainers.image.version="${PUZZARY_VERSION}"' in dockerfile
-assert 'PUZZARY_VERSION: "${PUZZARY_VERSION:?' in compose
+assert "ghcr.io/barrelcollector/puzzary:v${PUZZARY_VERSION:" in compose
+assert 'PUZZARY_VERSION: "${PUZZARY_VERSION:?' in source_build
+template = ET.parse(ROOT / "templates" / "puzzary.xml").getroot()
+assert template.get("version") == "2" and template.findtext("Privileged") == "false"
+assert template.findtext("Repository") == f"ghcr.io/barrelcollector/puzzary:v{version}"
+assert template.findtext("WebUI") == "http://[IP]:[PORT:8790]"
+entries = {entry.get("Target"): entry for entry in template.findall("Config")}
+assert entries["/data"].get("Type") == "Path" and entries["/data"].get("Mode") == "rw"
+assert [target for target, entry in entries.items() if entry.get("Type") == "Port"] == ["8790"]
+for secret in ("DATABASE_URL", "SESSION_SECRET"):
+    assert entries[secret].get("Required") == "true" and entries[secret].get("Mask") == "true"
+    assert not entries[secret].get("Default") and not entries[secret].text
+assert ET.parse(ROOT / "ca_profile.xml").findtext("Profile").strip()
 
 dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 for excluded in (

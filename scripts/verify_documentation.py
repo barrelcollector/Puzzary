@@ -31,7 +31,8 @@ assert len(readme.splitlines()) <= 160
 for stale_heading in ("## Dictionary Content Pack", "## Nonogram / Picross", "## Takuzu / Binairo"):
     assert stale_heading not in readme, stale_heading
 for marker in (
-    "docker compose up -d --build",
+    "docker compose up -d --wait",
+    "docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait",
     "./data/postgres",
     "versioned Alembic migrations",
     "alembic current",
@@ -86,7 +87,8 @@ for marker in (
 ):
     assert marker in setup_wizard, marker
 
-assert "replace every change-* value" in env_example
+for secret in ("POSTGRES_PASSWORD", "SESSION_SECRET"):
+    assert re.search(rf"^{secret}=$", env_example, re.MULTILINE), secret
 assert "Apache License" in license_text and "Version 2.0" in license_text
 for policy in ("NOTICE", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"):
     assert (root / policy).is_file(), policy

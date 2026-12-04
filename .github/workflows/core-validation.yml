@@ -148,6 +148,15 @@ jobs:
         run: docker build --build-arg "PUZZARY_VERSION=$(cat VERSION)" --tag puzzary:core-ci .
       - name: Verify production image version label
         run: test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' puzzary:core-ci)" = "$(cat VERSION)"
+      - name: Validate published-image and source-build Compose configurations
+        env:
+          POSTGRES_PASSWORD: validation-fixture-password
+          SESSION_SECRET: validation-fixture-secret
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example -f compose.yaml -f compose.build.yaml config --quiet
+      - name: Test native Docker template contract
+        run: python scripts/verify_unraid_template.py --image puzzary:core-ci
 
   python-security:
     name: Python security scan

@@ -163,6 +163,16 @@ puzzle or module changes do not silently alter the published edition. See
 - Browser notification delivery requires HTTPS outside localhost; see
   [browser notifications](browser-notifications.md).
 
+**Admin → Settings → Core updates** checks published GitHub releases in the
+background and shows the installed version and release notes. Automatic
+checks default to every 24 hours on the stable channel. Administrators can
+include prereleases, change the interval, check manually, or dismiss the
+dashboard notice for the available version. Checks send a request to the
+official releases API using a fixed user agent. The previous result remains
+visible during an outage. For a network-isolated installation, disable
+automatic checks in the UI or set the initial environment default
+`PUZZARY_CORE_UPDATE_CHECKS=false`.
+
 ## API access
 
 API tokens are shown once and stored only as hashes. Give automation accounts

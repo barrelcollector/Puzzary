@@ -8,17 +8,28 @@ not commit `.env`, database dumps, or credentials.
 
 - Docker Engine
 - Docker Compose v2 (`docker compose version`)
-- Git, or a downloaded source archive
+- The Core `compose.yaml` and `.env.example` files
+- A [published Core image tag](https://github.com/barrelcollector/Puzzary/pkgs/container/puzzary) for image-based installation
 
 ## First start
 
-Copy the environment template and replace every `change-*` value. The password
-inside `DATABASE_URL` must match `POSTGRES_PASSWORD`.
+Copy the environment template and fill in the two secrets. Generate
+different random values for `SESSION_SECRET` and `POSTGRES_PASSWORD`, for
+example with `openssl rand -hex 32`. Keep the session secret during upgrades
+so encrypted settings and authenticator secrets remain usable.
+Leave `DATABASE_URL` empty to use the included PostgreSQL service. When
+overriding it, URL-encode special characters in the credentials.
+
+Set `PUZZARY_VERSION` to the published image version without its leading `v`.
+The version is pinned until you change it.
+The release workflow builds Linux AMD64 images.
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 docker compose config --quiet
-docker compose up -d --build
+docker compose pull
+docker compose up -d --wait
 docker compose ps
 curl --fail http://localhost:8790/health
 docker compose exec app cat /data/bootstrap-admin-setup.txt
@@ -51,15 +62,47 @@ configuration.
 Set `APP_BASE_URL` to the externally reachable HTTPS origin before printing QR
 codes or using Puzzary behind a reverse proxy.
 
-HTTP remains the compatibility default. Public deployments should follow the [HTTPS and trusted reverse-proxy guide](https-tls.md), including its secure-cookie, proxy allowlist, WebSocket, certificate-mount, and renewal checks.
+The web port binds to host loopback by default. Set `PUZZARY_BIND_ADDRESS`
+to the desired LAN interface for remote access, and set `PUZZARY_PORT` and
+`APP_BASE_URL` consistently. PostgreSQL has no published host port. A reverse
+proxy on the Compose network can use the `app` service name.
+Follow the [HTTPS and trusted reverse-proxy guide](https-tls.md) for public access.
+
+### Build from source
+
+Use the build override for an unreleased checkout or when an image is
+unavailable. Set `PUZZARY_VERSION` to the checkout's `VERSION` value.
+
+```bash
+docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
+```
+
+Use the same pair of files for later source builds. Keep the same project
+name and data paths when switching between source and image installations.
+
+### Publish a release image
+
+The GitHub **Publish Core container image** workflow builds the published Git
+tag and pushes the matching version tag to GHCR. It runs on release publication
+and can be run manually for an existing release. The checksummed beta workflow
+calls it directly because releases created with the workflow token do not
+trigger another release workflow. After the first publication, the package
+owner should confirm the package is public and verify an anonymous pull
+before advertising image-based installation or submitting the Unraid listing.
 
 ## Persistent data
 
-The supplied Compose file bind-mounts `./data` into the application at `/data`:
+Compose bind-mounts `PUZZARY_DATA_DIR` (default `./data`) at `/data`.
+The default directory contains:
 
 - `./data/postgres` contains the PostgreSQL cluster;
 - `./data/uploads` contains uploaded work and photos;
 - other application-owned files under `/data` survive container replacement.
+
+Use a local, writable filesystem. Leave ownership of the PostgreSQL
+subdirectory to the database image and preserve ownership and modes on
+restore. Keep `.env`, database dumps, and setup links private. See the
+[Unraid guidance](unraid.md) for appdata locations and permissions.
 
 Completed-work uploads are limited to 10 MB and to JPEG, PNG or WebP content. They are private application data, not static web files. Include `./data/uploads` in backups that need to preserve photo submissions; permanently deleting a submission or puzzle removes its corresponding stored photo files.
 
@@ -91,15 +134,17 @@ code. Baseline and compatibility revisions intentionally have no in-place
 downgrade because recreating removed constraints or columns can lose data.
 
 ```bash
+docker compose pull app
 docker compose stop app
-docker compose build --pull app
-docker compose up -d
+docker compose up -d --wait
 docker compose ps
 curl --fail http://localhost:8790/health
 docker compose logs --tail=100 app
 ```
 
-Stopping only `app` keeps PostgreSQL available while the new image is built.
+Change `PUZZARY_VERSION` before pulling. For source installations, check out
+the new release and use the build override. Stopping only `app` keeps
+PostgreSQL available while the app container is replaced.
 After the new core version is healthy, sign in to **Admin -> Plugins**, choose
 **Update All Modules**, and restart only `app` once more. This installs the
 checksummed package versions paired with the new core catalog. Until that
