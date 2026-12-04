@@ -36,7 +36,7 @@ def _utc(value):
     return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
 
 
-def progress_states(db, user, puzzles):
+def progress_states(db, user, puzzles, *, include_unplayed_totals=True):
     if not puzzles:
         return {}
     ids = [puzzle.id for puzzle in puzzles]
@@ -48,17 +48,23 @@ def progress_states(db, user, puzzles):
         func.sum(case((PuzzleAttempt.is_correct.is_(True), 1), else_=0)).label('correct_attempts'),
         func.max(PuzzleAttempt.created_at).label('last_attempt'),
     ).where(PuzzleAttempt.user_id == user.id, PuzzleAttempt.puzzle_id.in_(ids)).group_by(PuzzleAttempt.puzzle_id))}
+    solutions = {}
+    if not include_unplayed_totals:
+        active_ids = saved.keys() | attempts.keys()
+        if active_ids:
+            solutions = dict(db.execute(select(Puzzle.id, Puzzle.solution_payload).where(Puzzle.id.in_(active_ids))).all())
     states = {}
     for puzzle in puzzles:
         plugin = get_puzzle_type(puzzle.puzzle_type)
         progress = saved.get(puzzle.id)
         payload = (progress.progress_payload or {}) if progress else {}
-        found, total = plugin.progress_counter(payload, puzzle.solution_payload) if plugin else (0, 0)
+        solution = puzzle.solution_payload if plugin and include_unplayed_totals else solutions.get(puzzle.id)
+        found, total = plugin.progress_counter(payload, solution) if plugin and solution is not None else (0, 0)
         attempt = attempts.get(puzzle.id)
         attempt_count = attempt.attempts if attempt else 0
         correct_attempts = int(attempt.correct_attempts or 0) if attempt else 0
-        baseline = plugin.progress_normalizer(PuzzleProgressUpdate(), puzzle.solution_payload) if plugin and progress else {}
-        normalized = plugin.progress_normalizer(PuzzleProgressUpdate.model_validate(payload), puzzle.solution_payload) if plugin and progress else payload
+        baseline = plugin.progress_normalizer(PuzzleProgressUpdate(), solution) if plugin and progress else {}
+        normalized = plugin.progress_normalizer(PuzzleProgressUpdate.model_validate(payload), solution) if plugin and progress else payload
         started = bool(attempt_count or (progress and _changed_from_starters(normalized, baseline)))
         completed = bool(correct_attempts or (started and total > 0 and found >= total))
         if completed:

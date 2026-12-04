@@ -44,9 +44,11 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
-from sqlalchemy import delete, desc, func, or_, select, update
+from sqlalchemy import cast, delete, desc, func, or_, select, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB, insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload, with_expression
 
 from app.content import THEMES
 from app.transport import load_transport_config
@@ -77,6 +79,7 @@ from app.models import (
     PuzzleGuestSession,
     PuzzleSeries,
     PuzzleSeriesEntry,
+    PuzzleThumbnail,
     PuzzlePhoto,
     PuzzleProgress,
     PublishedIssue,
@@ -130,6 +133,7 @@ from app.plugin_settings import (
     validate_plugin_settings,
 )
 from app.user_activity import account_activity, progress_states
+from app.library_thumbnails import MAX_ARTWORK_BYTES, embedded_artwork, thumbnail, thumbnail_version
 from app.permissions import (
     authorize_request, initialize_permissions, require as require_permission,
     can_view, can_discover, puzzle_is_unlisted, puzzle_is_published,
@@ -2374,20 +2378,158 @@ def import_portable_puzzles(
     return result
 
 
-def puzzle_preview(puzzle: Puzzle) -> dict:
-    puzzle_type = get_puzzle_type(puzzle.puzzle_type)
-    label = puzzle_type.label if puzzle_type is not None else puzzle.puzzle_type.replace("_", " ").title()
-    if puzzle_type is None or puzzle_type.preview_builder is None:
-        return fallback_preview(puzzle.puzzle_type, label)
+def puzzle_preview(puzzle: Puzzle, artwork_options: dict) -> dict:
+    kind = puzzle.puzzle_type
+    puzzle_type = get_puzzle_type(kind)
+    label = puzzle_type.label if puzzle_type is not None else kind.replace("_", " ").title()
+    fallback = fallback_preview(kind, label)
+    metadata = puzzle.puzzle_metadata or {}
+    if puzzle_type is None:
+        return fallback
+    if kind == "jigsaw":
+        rows, columns = (str(artwork_options.get(key, "")) for key in ("rows", "columns"))
+        rows = int(rows) if re.fullmatch(r"[0-9]{1,3}", rows) else 0
+        columns = int(columns) if re.fullmatch(r"[0-9]{1,3}", columns) else 0
+        count = metadata.get("piece_count") or rows * columns
+        dimensions = f"{rows} × {columns} · " if rows and columns else ""
+        return {
+            **fallback, "kind": "jigsaw", "meta": f"{dimensions}{count} pieces" if count else "Jigsaw",
+            "rows": rows, "columns": columns,
+            "image_url": f"/puzzles/{puzzle.id}/thumbnail" if library_artwork_visible(puzzle, artwork_options) else "",
+        }
+    if kind == "color":
+        count = metadata.get("region_count")
+        return {
+            **fallback, "kind": "color", "meta": f"{count} regions" if count else "Color",
+            "mode": artwork_options.get("mode") or "free", "region_count": count or 0,
+            "image_url": f"/puzzles/{puzzle.id}/thumbnail" if library_artwork_visible(puzzle, artwork_options) else "",
+        }
+    if kind in {"nonogram", "minesweeper"}:
+        options = metadata.get("generation_options")
+        options = options if isinstance(options, dict) else {}
+        width = options.get("width", options.get("grid_size"))
+        height = options.get("height", options.get("grid_size"))
+        if all(type(size) is int and 1 <= size <= 100 for size in (width, height)):
+            return {
+                **fallback, "kind": kind, "meta": f"{width} × {height}",
+                "sample_columns": min(width, 16), "sample_rows": min(height, 16),
+            }
+    if puzzle_type.social_preview_artwork:
+        fallback["image_url"] = f"/puzzles/{puzzle.id}/thumbnail"
+    if puzzle_type.preview_builder is None:
+        return fallback
     try:
         preview = puzzle_type.preview_builder(puzzle.print_payload or {}, puzzle.play_payload or {}, puzzle.puzzle_metadata or {})
     except Exception:
-        return fallback_preview(puzzle.puzzle_type, label)
+        return fallback
     if not isinstance(preview, dict) or not preview.get("kind"):
-        return fallback_preview(puzzle.puzzle_type, label)
-    preview.setdefault("label", label)
-    preview.setdefault("meta", puzzle.puzzle_type.replace("_", " "))
-    return preview
+        return fallback
+    # Image bytes and URLs from plugin preview dictionaries never go in the page or list API.
+    preview = {key: value for key, value in preview.items() if key not in {"image", "image_alt", "image_url"}}
+    return fallback | preview
+
+
+def library_metadata(db: Session):
+    # The editor stores an additional copy of uploaded artwork in its options.
+    metadata = Puzzle.puzzle_metadata
+    if db.get_bind().dialect.name == "postgresql":
+        public_fields = cast(metadata, JSONB).op("-")("manual_editor_options")
+    else:
+        public_fields = func.json_remove(metadata, "$.manual_editor_options")
+    return with_expression(metadata, type_coerce(public_fields, metadata.type))
+
+
+LIBRARY_ARTWORK_OPTIONS = {
+    "jigsaw": (
+        Puzzle.play_payload["show_reference"].as_string().label("reference"),
+        Puzzle.play_payload["mystery_mode"].as_string().label("mystery"),
+        Puzzle.play_payload["rows"].as_string().label("rows"),
+        Puzzle.play_payload["columns"].as_string().label("columns"),
+    ),
+    "color": (
+        Puzzle.play_payload["progressive"]["enabled"].as_string().label("progressive"),
+        Puzzle.play_payload["mode"].as_string().label("mode"),
+    ),
+}
+
+
+def library_artwork_visible(puzzle: Puzzle, options: dict) -> bool:
+    metadata = puzzle.puzzle_metadata or {}
+    off = {"none", "false", "0", ""}
+    if puzzle.puzzle_type == "jigsaw":
+        return (
+            str(options.get("reference")).lower() in {"true", "1"}
+            and str(options.get("mystery")).lower() in off
+            and str(metadata.get("mystery_mode")).lower() in off
+            and str(metadata.get("show_reference")).lower() in {"none", "true", "1"}
+        )
+    return str(options.get("progressive")).lower() in off and str(metadata.get("progressive_reveal")).lower() in off
+
+
+def library_previews(db: Session, request: Request, user: User, puzzles: list[Puzzle]) -> dict:
+    ids = [puzzle.id for puzzle in puzzles]
+    series_ids = set(db.scalars(select(PuzzleSeriesEntry.puzzle_id).where(PuzzleSeriesEntry.puzzle_id.in_(ids)))) if ids else set()
+    previews = {}
+    permitted = []
+    for puzzle in puzzles:
+        if not puzzle_access_granted(request, puzzle):
+            previews[puzzle.id] = {"kind": "locked", "label": "Password protected", "icon": "🔒", "meta": "Unlock to view"}
+            continue
+        if puzzle.id in series_ids:
+            try:
+                require_series_access(db, puzzle, user)
+            except HTTPException as error:
+                if error.status_code != 423:
+                    raise
+                previews[puzzle.id] = {"kind": "locked", "label": "Series stage locked", "icon": "🔒", "meta": "Complete the previous stage"}
+                continue
+        permitted.append(puzzle)
+
+    preview_ids = []
+    for puzzle in permitted:
+        plugin = get_puzzle_type(puzzle.puzzle_type)
+        if plugin and plugin.preview_builder and puzzle.puzzle_type not in {"color", "jigsaw"}:
+            preview_ids.append(puzzle.id)
+    if preview_ids:
+        # Load only the play/print representations required by existing preview builders.
+        db.scalars(select(Puzzle).where(Puzzle.id.in_(preview_ids)).options(
+            load_only(Puzzle.id, Puzzle.print_payload, Puzzle.play_payload),
+        )).all()
+    artwork_options = {}
+    for kind, columns in LIBRARY_ARTWORK_OPTIONS.items():
+        artwork_ids = [puzzle.id for puzzle in permitted if puzzle.puzzle_type == kind]
+        if artwork_ids:
+            rows = db.execute(select(Puzzle.id, *columns).where(Puzzle.id.in_(artwork_ids))).mappings()
+            artwork_options.update((row["id"], row) for row in rows)
+    permitted_ids = [puzzle.id for puzzle in permitted]
+    custom_ids = set(db.scalars(
+        select(PuzzleThumbnail.puzzle_id).where(PuzzleThumbnail.puzzle_id.in_(permitted_ids)),
+    )) if permitted_ids else set()
+    for puzzle in permitted:
+        options = artwork_options.get(puzzle.id, {})
+        preview = puzzle_preview(puzzle, options)
+        if puzzle.id in custom_ids and (
+            puzzle.puzzle_type not in LIBRARY_ARTWORK_OPTIONS or library_artwork_visible(puzzle, options)
+        ):
+            preview["image_url"] = f"/puzzles/{puzzle.id}/thumbnail"
+        previews[puzzle.id] = preview
+    return previews
+
+
+def library_preview_answers(db: Session, user: User, previews: dict) -> dict:
+    ids = [puzzle_id for puzzle_id, preview in previews.items() if preview["kind"] in {"sudoku", "crossword"}]
+    if not ids:
+        return {}
+    rows = db.execute(select(
+        PuzzleProgress.puzzle_id, PuzzleProgress.progress_payload["answers"],
+    ).where(PuzzleProgress.user_id == user.id, PuzzleProgress.puzzle_id.in_(ids)))
+    return {
+        puzzle_id: {
+            cell: value for cell, value in answers.items()
+            if isinstance(value, str) and len(value) == 1 and value.isalnum()
+        }
+        for puzzle_id, answers in rows if isinstance(answers, dict)
+    }
 
 
 def parse_date_boundary(value: str, end_of_day: bool = False) -> datetime | None:
@@ -2404,10 +2546,6 @@ def parse_date_boundary(value: str, end_of_day: bool = False) -> datetime | None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=app_timezone())
     return parsed.astimezone(timezone.utc)
-
-
-def progress_map_for_user(db: Session, user: User, puzzles: list[Puzzle]) -> dict:
-    return progress_states(db, user, puzzles)
 
 
 def library_filter_state(request: Request, current_user: User) -> dict:
@@ -2607,20 +2745,26 @@ def filtered_library(
     request: Request,
     current_user: User,
     include_archived_for_admin: bool = True,
+    *,
+    include_unplayed_totals: bool = True,
 ) -> dict:
     def discoverable(puzzle: Puzzle) -> bool:
         if puzzle.archived_at is not None:
             return include_archived_for_admin and can_view(current_user, puzzle)
         return can_discover(current_user, puzzle)
 
-    all_puzzles = db.scalars(select(Puzzle).options(
+    filters = library_filter_state(request, current_user)
+    include_unplayed_totals = include_unplayed_totals or filters["sort"].startswith("progress_")
+    query = select(Puzzle).options(
+        library_metadata(db), defer(Puzzle.print_payload), defer(Puzzle.play_payload),
         selectinload(Puzzle.tags), selectinload(Puzzle.category), selectinload(Puzzle.word_bank),
         selectinload(Puzzle.creator),
-    ).order_by(desc(Puzzle.created_at))).all()
-    all_puzzles = [puzzle for puzzle in all_puzzles if discoverable(puzzle)]
-    filters = library_filter_state(request, current_user)
+    ).order_by(desc(Puzzle.created_at))
+    if not include_unplayed_totals:
+        query = query.options(defer(Puzzle.solution_payload))
+    all_puzzles = [puzzle for puzzle in db.scalars(query) if discoverable(puzzle)]
     options = library_options(db, all_puzzles, current_user)
-    progress_by_puzzle = progress_map_for_user(db, current_user, all_puzzles)
+    progress_by_puzzle = progress_states(db, current_user, all_puzzles, include_unplayed_totals=include_unplayed_totals)
     now = utcnow()
     soon_cutoff = now + timedelta(hours=48)
     created_from = parse_date_boundary(filters["created_from"]) if filters["created_from"] else None
@@ -2729,14 +2873,7 @@ def filtered_library(
         "filters": filters,
         "options": options,
         "progress_by_puzzle": {puzzle.id: progress_by_puzzle[puzzle.id] for puzzle in visible if puzzle.id in progress_by_puzzle},
-        "previews_by_puzzle": {
-            puzzle.id: (
-                puzzle_preview(puzzle)
-                if puzzle_access_granted(request, puzzle)
-                else {"kind": "locked", "label": "Password protected", "icon": "Lock", "meta": "Unlock to view"}
-            )
-            for puzzle in visible
-        },
+        "previews_by_puzzle": library_previews(db, request, current_user, visible),
         "labels_by_type": {puzzle_type.slug: puzzle_type.label for puzzle_type in list_puzzle_types()},
     }
 
@@ -6323,7 +6460,9 @@ def library(request: Request, db: Session = Depends(get_db)):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    library_data = filtered_library(db, request, user, include_archived_for_admin=user.can('library.archived_view'))
+    library_data = filtered_library(
+        db, request, user, include_archived_for_admin=user.can("library.archived_view"), include_unplayed_totals=False,
+    )
     active_chips = active_filter_chips(library_data["filters"], library_data["options"])
     for chip in active_chips:
         chip["remove_url"] = query_without(request, chip["param"], chip["value"])
@@ -6340,6 +6479,7 @@ def library(request: Request, db: Session = Depends(get_db)):
             "current_user": user,
             "progress_by_puzzle": library_data["progress_by_puzzle"],
             "previews_by_puzzle": library_data["previews_by_puzzle"],
+            "preview_answers": library_preview_answers(db, user, library_data["previews_by_puzzle"]),
             "labels_by_type": library_data["labels_by_type"],
             "filters": library_data["filters"],
             "filter_options": library_data["options"],
@@ -6350,7 +6490,69 @@ def library(request: Request, db: Session = Depends(get_db)):
             "next_url": next_url,
             "library_return_to": quote(str(request.url.path) + (f"?{request.url.query}" if request.url.query else "")),
         },
+        headers={"Cache-Control": "private, no-store"},
     )
+
+
+@app.get("/puzzles/{puzzle_id}/thumbnail")
+def library_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db) or api_user_from_token(request, db)
+    puzzle = db.get(Puzzle, puzzle_id, options=[
+        library_metadata(db), defer(Puzzle.print_payload), defer(Puzzle.play_payload), defer(Puzzle.solution_payload),
+    ]) if user else None
+    if puzzle is None or not (
+        can_discover(user, puzzle) or (puzzle.archived_at and can_view(user, puzzle) and not puzzle_is_unlisted(puzzle))
+    ) or not puzzle_access_granted(request, puzzle):
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    try:
+        authorize_request(request, db, user)
+        require_series_access(db, puzzle, user)
+    except HTTPException as error:
+        if error.status_code not in {401, 403, 423}:
+            raise
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+
+    options = LIBRARY_ARTWORK_OPTIONS.get(puzzle.puzzle_type)
+    if options:
+        settings = db.execute(select(*options, PuzzleThumbnail.image).select_from(Puzzle)
+                              .outerjoin(PuzzleThumbnail).where(Puzzle.id == puzzle.id)).mappings().one_or_none()
+        if settings is None or not library_artwork_visible(puzzle, settings):
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})
+        custom_image = settings["image"]
+    else:
+        custom_image = db.scalar(select(PuzzleThumbnail.image).where(PuzzleThumbnail.puzzle_id == puzzle.id))
+    if custom_image is not None:
+        return library_thumbnail_response(request, custom_image, thumbnail_version(custom_image))
+
+    module = get_puzzle_type(puzzle.puzzle_type)
+    artwork = None
+    if module and options:
+        field = "image" if puzzle.puzzle_type == "jigsaw" else "line_art"
+        source = Puzzle.play_payload[field].as_string().label("source")
+        settings = db.execute(select(*options, source).where(Puzzle.id == puzzle.id)).mappings().one_or_none()
+        if settings is not None and library_artwork_visible(puzzle, settings):
+            artwork = embedded_artwork(settings["source"])
+    elif module and module.social_preview_artwork:
+        artwork = puzzle_artwork(module.social_preview_artwork, public_play_payload(puzzle))
+
+    if artwork is not None:
+        version = thumbnail_version(artwork)
+        data = thumbnail(artwork, version)
+        if data is not None:
+            return library_thumbnail_response(request, data, version)
+    return Response(status_code=404, headers={"Cache-Control": "no-store"})
+
+
+def library_thumbnail_response(request: Request, data: bytes, version: str) -> Response:
+    etag = f'"{version}"'
+    headers = {
+        "Cache-Control": "private, no-cache", "ETag": etag,
+        "Vary": "Cookie, Authorization", "X-Content-Type-Options": "nosniff",
+    }
+    matches = request.headers.get("if-none-match", "").split(",")
+    if any(tag.strip().removeprefix("W/") in {etag, "*"} for tag in matches):
+        return Response(status_code=304, headers=headers)
+    return Response(data, media_type="image/webp", headers=headers)
 
 
 @app.get("/generate", response_class=HTMLResponse)
@@ -6913,21 +7115,15 @@ def render_admin(
     user = require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    return templates.TemplateResponse(
-        request,
-        "admin.html",
-        admin_context(
-            request,
-            db,
-            user,
-            section,
-            selected_word,
-            selected_word_bank,
-            selected_tag,
-            selected_puzzle,
-            manual_form_error,
-        ),
+    context = admin_context(
+        request, db, user, section, selected_word, selected_word_bank, selected_tag, selected_puzzle, manual_form_error,
     )
+    if section == "puzzle_edit" and selected_puzzle is not None:
+        context["thumbnail_exists"] = db.scalar(select(PuzzleThumbnail.puzzle_id).where(
+            PuzzleThumbnail.puzzle_id == selected_puzzle.id,
+        )) is not None
+        context["thumbnail_csrf"] = native_auth.csrf_token(request)
+    return templates.TemplateResponse(request, "admin.html", context)
 
 
 def admin_puzzle_choices(db, user, purpose, query="", offset=0, ids=None):
@@ -7211,6 +7407,79 @@ def admin_edit_puzzle_page(puzzle_id: str, request: Request, db: Session = Depen
     if puzzle is None:
         raise HTTPException(status_code=404, detail="Puzzle not found")
     return render_admin(request, db, "puzzle_edit", selected_puzzle=puzzle)
+
+
+def save_puzzle_thumbnail(db: Session, puzzle_id: str, upload: UploadFile) -> None:
+    artwork = upload.file.read(MAX_ARTWORK_BYTES + 1)
+    if len(artwork) > MAX_ARTWORK_BYTES:
+        raise WebFormError("Choose an image no larger than 8 MB.", field="image", status_code=413)
+    image = thumbnail(artwork, thumbnail_version(artwork))
+    if image is None:
+        raise WebFormError("Choose a valid PNG, JPEG, or WebP image with at most 16 megapixels.", field="image")
+    insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    statement = insert(PuzzleThumbnail).values(puzzle_id=puzzle_id, image=image)
+    db.execute(statement.on_conflict_do_update(index_elements=[PuzzleThumbnail.puzzle_id], set_={"image": image}))
+    db.commit()
+
+
+def remove_puzzle_thumbnail(db: Session, puzzle_id: str) -> None:
+    db.execute(delete(PuzzleThumbnail).where(PuzzleThumbnail.puzzle_id == puzzle_id))
+    db.commit()
+
+
+@app.get("/admin/puzzles/{puzzle_id}/thumbnail")
+def admin_puzzle_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    image = db.scalar(select(PuzzleThumbnail.image).where(PuzzleThumbnail.puzzle_id == puzzle_id))
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if image is None:
+        return Response(status_code=404, headers=headers)
+    return Response(image, media_type="image/webp", headers=headers)
+
+
+@app.post("/admin/puzzles/{puzzle_id}/thumbnail")
+def admin_save_puzzle_thumbnail(
+    puzzle_id: str, request: Request, csrf: str = Form(""), thumbnail_action: str = Form("save"),
+    image: UploadFile | None = File(None), db: Session = Depends(get_db),
+):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    native_auth.require_csrf(request, csrf)
+    if thumbnail_action == "remove":
+        remove_puzzle_thumbnail(db, puzzle_id)
+        return RedirectResponse(f"/admin/puzzles/{puzzle_id}/edit?message=Thumbnail+removed#library-thumbnail", status_code=303)
+    if thumbnail_action != "save" or image is None:
+        raise WebFormError("Choose a PNG, JPEG, or WebP image.", field="image")
+    save_puzzle_thumbnail(db, puzzle_id, image)
+    return RedirectResponse(f"/admin/puzzles/{puzzle_id}/edit?message=Thumbnail+saved#library-thumbnail", status_code=303)
+
+
+def require_thumbnail_api_editor(request: Request, db: Session, puzzle_id: str) -> None:
+    user = api_user_from_token(request, db)
+    if user is None:
+        raise HTTPException(401, "API token required")
+    require_permission(user, "api.use")
+    puzzle = db.get(Puzzle, puzzle_id, options=[load_only(Puzzle.id, Puzzle.created_by_id)])
+    if puzzle is None:
+        raise HTTPException(404, "Puzzle not found")
+    require_owned(user, "puzzles", "edit", puzzle.created_by_id)
+
+
+@app.put("/api/puzzles/{puzzle_id}/thumbnail")
+def api_set_puzzle_thumbnail(puzzle_id: str, request: Request, image: UploadFile = File(...), db: Session = Depends(get_db)):
+    require_thumbnail_api_editor(request, db, puzzle_id)
+    save_puzzle_thumbnail(db, puzzle_id, image)
+    return {"thumbnail_url": f"/puzzles/{puzzle_id}/thumbnail"}
+
+
+@app.delete("/api/puzzles/{puzzle_id}/thumbnail", status_code=204)
+def api_remove_puzzle_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
+    require_thumbnail_api_editor(request, db, puzzle_id)
+    remove_puzzle_thumbnail(db, puzzle_id)
+    return Response(status_code=204)
 
 
 @app.get("/admin/generate", response_class=HTMLResponse)
@@ -11884,7 +12153,7 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     if play_script and not play_script.startswith("/"):
         play_script = f"/static/{play_script}"
     assets = [
-        "/static/styles.css?v=58",
+        "/static/styles.css?v=60",
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=3",
         "/static/puzzle-actions.js?v=4",
