@@ -1,14 +1,14 @@
 {
   "schema": "puzzary.plugin.catalog.v1",
   "repository": "https://github.com/barrelcollector/puzzary-official-plugins",
-  "release": "plugins-v0.1.21",
+  "release": "plugins-v0.1.27",
   "plugins": [
     {
       "slug": "color",
       "name": "Color",
-      "version": "0.1.14",
-      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.21/puzzary-color-0.1.14.zip",
-      "sha256": "900b354208b8fabd642edf59389c962364aa8bdedf2f5c23d10315b508248448"
+      "version": "0.1.18",
+      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.25/puzzary-color-0.1.18.zip",
+      "sha256": "f5fe89e7041f3d62d0bed96a1af17f207b534b5192ecc57d4f821a3fa688a4d5"
     },
     {
       "slug": "cross_equations",
@@ -35,9 +35,9 @@
     {
       "slug": "jigsaw",
       "name": "Jigsaw",
-      "version": "0.1.1",
-      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.12/puzzary-jigsaw-0.1.1.zip",
-      "sha256": "e33e85252a1d5a4c568bc3378c55c5c41da86bef9cd609fb6901b590627baad8"
+      "version": "0.1.3",
+      "url": "https://github.com/barrelcollector/puzzary-official-plugins/releases/download/plugins-v0.1.27/puzzary-jigsaw-0.1.3.zip",
+      "sha256": "88debc45832acedf19e3f6337edb16b537f7ebbf08ac386830b4e425a453b504"
     },
     {
       "slug": "maze",
