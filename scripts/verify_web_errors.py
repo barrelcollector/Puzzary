@@ -103,6 +103,16 @@ try:
         page.get_by_role("button", name="Log in").click()
         page.wait_for_url("**/library")
 
+        update_page = "/admin/settings/core-updates"
+        page.goto(update_page)
+        expect(page.get_by_label("Release channel")).to_have_value("stable")
+        page.get_by_label("Release channel").select_option("prerelease")
+        with page.expect_response(lambda response: response.url.endswith(update_page) and response.request.method == "POST") as saved:
+            page.get_by_role("button", name="Save update preferences").click()
+        assert saved.value.ok
+        page.goto(update_page)
+        expect(page.get_by_label("Release channel")).to_have_value("prerelease")
+
         page.goto("/admin/users")
         page.get_by_role("button", name="Add user").click()
         dialog = page.get_by_role("dialog")

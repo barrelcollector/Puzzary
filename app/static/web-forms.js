@@ -66,9 +66,11 @@
     const form = event.target;
     if (event.defaultPrevented || !(form instanceof HTMLFormElement) || !form.hasAttribute("data-web-form")) return;
     const submitter = event.submitter;
-    const method = submitter?.getAttribute("formmethod") || form.method;
-    const target = submitter?.getAttribute("formtarget") || form.target;
-    const action = new URL(submitter?.getAttribute("formaction") || form.action, location.href);
+    // Named inputs can shadow properties such as form.action.
+    const method = submitter?.getAttribute("formmethod") || form.getAttribute("method") || "get";
+    const target = submitter?.getAttribute("formtarget") || form.getAttribute("target");
+    const destination = submitter?.getAttribute("formaction") || form.getAttribute("action");
+    const action = new URL(destination || location.href, document.baseURI);
     if (method.toLowerCase() !== "post" || (target && target !== "_self") || action.origin !== location.origin) return;
 
     event.preventDefault();
@@ -76,7 +78,7 @@
     sending.add(form);
     const formData = new FormData(form);
     if (submitter?.name) formData.append(submitter.name, submitter.value);
-    const encoding = submitter?.getAttribute("formenctype") || form.enctype;
+    const encoding = submitter?.getAttribute("formenctype") || form.getAttribute("enctype");
     const body = encoding === "multipart/form-data" ? formData : new URLSearchParams(formData);
     form.setAttribute("aria-busy", "true");
     clearErrors(form);
