@@ -8,6 +8,7 @@ features, automation, and extension development.
 
 - [Docker deployment](docker-deployment.md): first start, persistent data,
   upgrades, backups, restores, and troubleshooting.
+- [Unraid installation](unraid.md): Compose Manager, native Docker Manager, and appdata.
 - [First-run setup wizard](setup-wizard.md): secure ownership, resumable
   onboarding, configuration checks, and administrator revisit mode.
 - [HTTPS and trusted reverse proxies](https-tls.md): public URLs, secure cookies,

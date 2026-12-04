@@ -131,6 +131,9 @@ navigation. The preference is stored per account. Both layouts use the same
 paginated queries, permissions, forms, and actions; the Old layout remains
 available for comparison until its removal is explicitly approved.
 
+The [admin performance benchmark](admin-performance.md) records query limits
+and comparable timings for small and large libraries and concurrent tabs.
+
 The large-library regression fixture uses 65 puzzles and 40 tags. The previous
 puzzle page rendered all 65 puzzle cards and up to 2,600 tag checkboxes in its
 initial response. The default page now renders 25 puzzle cards (10 in the
@@ -159,6 +162,16 @@ puzzle or module changes do not silently alter the published edition. See
   [RSS and Atom feeds](rss-atom-feeds.md).
 - Browser notification delivery requires HTTPS outside localhost; see
   [browser notifications](browser-notifications.md).
+
+**Admin → Settings → Core updates** checks published GitHub releases in the
+background and shows the installed version and release notes. Automatic
+checks default to every 24 hours on the stable channel. Administrators can
+include prereleases, change the interval, check manually, or dismiss the
+dashboard notice for the available version. Checks send a request to the
+official releases API using a fixed user agent. The previous result remains
+visible during an outage. For a network-isolated installation, disable
+automatic checks in the UI or set the initial environment default
+`PUZZARY_CORE_UPDATE_CHECKS=false`.
 
 ## API access
 

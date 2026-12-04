@@ -60,12 +60,8 @@
     document.getElementById('issue-add-puzzle').disabled = modules.length >= 20;
     document.getElementById('issue-add-text').disabled = modules.length >= 20;
   }
-  document.getElementById('issue-puzzle-search').addEventListener('input', event => {
-    const query = event.target.value.toLowerCase();
-    for (const option of picker.options) {
-      option.hidden = !option.textContent.toLowerCase().includes(query);
-      if (option.hidden) option.selected = false;
-    }
+  picker.addEventListener('puzzle-options-loaded', event => {
+    for (const puzzle of event.detail) puzzles.set(puzzle.id, puzzle);
   });
   document.getElementById('issue-add-puzzle').addEventListener('click', () => {
     for (const option of picker.selectedOptions) {

@@ -1,0 +1,69 @@
+name: Publish Core container image
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Puzzary release tag, such as v0.1.0-beta.1
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: core-container-${{ inputs.tag || github.event.release.tag_name }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - name: Require a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - name: Check for an existing image tag
+        id: registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG"
+          printf 'RELEASE_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+          if docker manifest inspect "$image" >/dev/null 2>&1; then
+            printf 'exists=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify the versioned image
+        if: steps.registry.outputs.exists != 'true'
+        run: |
+          version=$(cat VERSION)
+          test "$RELEASE_TAG" = "v$version"
+          # Keep historical 0.165.0 releases buildable after OpenTelemetry's API change.
+          if grep -qx 'fastapi==0.165.0' requirements.txt && ! grep -q '^opentelemetry-api==' requirements.txt; then
+            printf '\nopentelemetry-api==1.45.3\n' >> requirements.txt
+          fi
+          docker build --build-arg "PUZZARY_VERSION=$version" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_IMAGE" .
+          test "$(docker run --rm "$RELEASE_IMAGE" python -c 'from app.version import __version__; print(__version__)')" = "$version"
+          if [ -f scripts/verify_unraid_template.py ]; then
+            python3 scripts/verify_unraid_template.py --image "$RELEASE_IMAGE"
+          fi
+      - name: Publish to GHCR
+        if: steps.registry.outputs.exists != 'true'
+        run: docker push "$RELEASE_IMAGE"

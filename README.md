@@ -51,10 +51,11 @@ cd Puzzary
 cp .env.example .env
 ```
 
-Replace every `change-*` value in `.env`, then start Puzzary:
+Set unique secrets in `.env` and select a version with a published
+Core container image. Unreleased checkouts can use the [source build override](docs/docker-deployment.md#build-from-source).
 
 ```bash
-docker compose up -d --build
+docker compose up -d --wait
 docker compose ps
 curl --fail http://localhost:8790/health
 ```
@@ -74,6 +75,7 @@ page reports that a restart is required.
 
 Public deployments should set `APP_BASE_URL`, use HTTPS, and follow the
 [trusted proxy and TLS guide](docs/https-tls.md).
+Unraid users can follow the [Compose and native Docker Manager guide](docs/unraid.md).
 
 ## Using Puzzary
 

@@ -80,12 +80,17 @@
     const body = encoding === "multipart/form-data" ? formData : new URLSearchParams(formData);
     form.setAttribute("aria-busy", "true");
     clearErrors(form);
+    const status = form.querySelector("[data-save-status]");
+    const controller = status ? new AbortController() : null;
+    const announce = status ? setTimeout(() => { status.textContent = "Saving…"; }, 250) : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), 30000) : null;
     try {
       const response = await fetch(action, {
         method: "POST",
         headers: { "X-Puzzary-Web-Form": "1", Accept: "application/json" },
         credentials: "same-origin",
         redirect: "manual",
+        signal: controller?.signal,
         body,
       });
       const result = response.headers.get("content-type")?.includes("application/json") ? await response.json() : null;
@@ -111,10 +116,15 @@
         ? result.errors
         : [{ message: "Puzzary returned an unexpected response. Check whether your changes were saved before trying again." }];
       showErrors(form, errors, { reference: result?.reference });
-    } catch {
+    } catch (error) {
       clearPasswords(form);
-      showErrors(form, [{ message: "Could not get a response from Puzzary. Check your connection and whether your changes were saved before trying again." }]);
+      showErrors(form, [{ message: error.name === "AbortError"
+        ? "The save took too long. Check whether your changes were saved before retrying."
+        : "Could not get a response from Puzzary. Check your connection and whether your changes were saved before trying again." }]);
     } finally {
+      clearTimeout(announce);
+      clearTimeout(timeout);
+      if (status) status.textContent = "";
       sending.delete(form);
       form.removeAttribute("aria-busy");
     }

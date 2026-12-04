@@ -61,27 +61,47 @@ def archive_ref(reference: str, target: Path) -> None:
     target.mkdir()
     with tarfile.open(archive) as bundle:
         bundle.extractall(target, filter="data")
+    requirements = target / "requirements.txt"
+    dependencies = requirements.read_text(encoding="utf-8")
+    if "fastapi==0.165.0" in dependencies and "opentelemetry-api==" not in dependencies:
+        # The historical releases allow the incompatible 1.46 logging API.
+        requirements.write_text(dependencies + "\nopentelemetry-api==1.45.3\n", encoding="utf-8")
 
 
 def write_environment(source: Path, port: int, version: str | None) -> None:
     template = (source / ".env.example").read_text(encoding="utf-8")
     replacements = {
-        "POSTGRES_PASSWORD=change-me": "POSTGRES_PASSWORD=beta-release-db",
         "DATABASE_URL=postgresql+psycopg://puzzary:change-me@db:5432/puzzary":
             "DATABASE_URL=postgresql+psycopg://puzzary:beta-release-db@db:5432/puzzary",
-        "SESSION_SECRET=change-this-session-secret": "SESSION_SECRET=beta-release-session-secret",
         "APP_BASE_URL=http://localhost:8790": f"APP_BASE_URL=http://127.0.0.1:{port}",
         "PUZZARY_PORT=8790": f"PUZZARY_PORT={port}",
     }
     for old, new in replacements.items():
         template = template.replace(old, new)
+    values = {
+        "POSTGRES_PASSWORD": "beta-release-db",
+        "SESSION_SECRET": "beta-release-session-secret",
+        "PUZZARY_CORE_UPDATE_CHECKS": "false",
+    }
+    template = "\n".join(
+        f"{key}={values[key]}" if (key := line.partition("=")[0]) in values else line
+        for line in template.splitlines()
+    ) + "\n"
     if version and "PUZZARY_VERSION=" not in template:
         template = f"PUZZARY_VERSION={version}\n" + template
+    if (source / "compose.build.yaml").exists():
+        image = f"puzzary-proof:{source.name}-{port}"
+        template += f"\nPUZZARY_IMAGE={image}\nPUZZARY_BUILD_IMAGE={image}\n"
     (source / ".env").write_text(template, encoding="utf-8")
 
 
 def compose(source: Path, project: str, *arguments: str) -> None:
     run("docker", "compose", "--project-name", project, *arguments, cwd=source)
+
+
+def start_candidate(source: Path, project: str) -> None:
+    compose(source, project, "-f", "compose.yaml", "-f", "compose.build.yaml", "build", "app")
+    compose(source, project, "up", "--detach", "--no-build")
 
 
 def wait_for_health(base_url: str, version: str | None = None) -> dict:
@@ -241,10 +261,11 @@ def release_data_ownership(source: Path) -> None:
     )
 
 
-def assert_image_version(version: str) -> None:
+def assert_image_version(source: Path, project: str, version: str) -> None:
+    container = run("docker", "compose", "--project-name", project, "ps", "-q", "app", cwd=source, capture=True)
     label = run(
         "docker", "inspect", "--format", '{{ index .Config.Labels "org.opencontainers.image.version" }}',
-        "puzzary", cwd=ROOT, capture=True,
+        container, cwd=ROOT, capture=True,
     )
     assert label == version, (label, version)
 
@@ -269,21 +290,25 @@ def prove(reference: str) -> None:
         write_environment(baseline, baseline_port, version=None)
         baseline_project = "puzzary-beta-baseline"
         try:
-            compose(baseline, baseline_project, "up", "--detach", "--build")
-            wait_for_health(f"http://127.0.0.1:{baseline_port}")
-            puzzle_id = exercise_install(baseline, f"http://127.0.0.1:{baseline_port}", baseline_project, version=None)
+            try:
+                if (baseline / "compose.build.yaml").exists():
+                    start_candidate(baseline, baseline_project)
+                else:
+                    compose(baseline, baseline_project, "up", "--detach", "--build")
+                wait_for_health(f"http://127.0.0.1:{baseline_port}")
+                puzzle_id = exercise_install(baseline, f"http://127.0.0.1:{baseline_port}", baseline_project, version=None)
+            finally:
+                compose(baseline, baseline_project, "down")
+            copy_data_with_docker(baseline, candidate)
         finally:
-            compose(baseline, baseline_project, "down")
-
-        copy_data_with_docker(baseline, candidate)
-        release_data_ownership(baseline)
+            release_data_ownership(baseline)
         candidate_port = free_port()
         write_environment(candidate, candidate_port, version)
         candidate_project = "puzzary-beta-upgrade"
         try:
-            compose(candidate, candidate_project, "up", "--detach", "--build")
+            start_candidate(candidate, candidate_project)
             assert_upgrade(candidate, f"http://127.0.0.1:{candidate_port}", candidate_project, puzzle_id, version)
-            assert_image_version(version)
+            assert_image_version(candidate, candidate_project, version)
         finally:
             compose(candidate, candidate_project, "down", "--volumes")
             release_data_ownership(candidate)
@@ -292,10 +317,10 @@ def prove(reference: str) -> None:
         write_environment(clean, clean_port, version)
         clean_project = "puzzary-beta-clean"
         try:
-            compose(clean, clean_project, "up", "--detach", "--build")
+            start_candidate(clean, clean_project)
             wait_for_health(f"http://127.0.0.1:{clean_port}", version)
             exercise_install(clean, f"http://127.0.0.1:{clean_port}", clean_project, version)
-            assert_image_version(version)
+            assert_image_version(clean, clean_project, version)
         finally:
             compose(clean, clean_project, "down", "--volumes")
             release_data_ownership(clean)

@@ -1,5 +1,9 @@
 name: Dependency audit
 
+env:
+  COMPOSE_FILE: compose.yaml:compose.build.yaml
+  PUZZARY_CORE_UPDATE_CHECKS: "false"
+
 on:
   pull_request:
     paths:
@@ -44,8 +48,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-      - name: Set release version for Compose
-        run: echo "PUZZARY_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+      - name: Configure the isolated Compose stack
+        run: |
+          printf 'PUZZARY_VERSION=%s\nPOSTGRES_PASSWORD=%s\nSESSION_SECRET=%s\n' \
+            "$(cat VERSION)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - name: Build and start the production stack
         run: docker compose --project-name puzzary-audit up --detach --build
       - name: Wait for application health

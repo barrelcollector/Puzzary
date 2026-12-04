@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Table, Text, UniqueConstraint, false, func
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, String, Table, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -12,7 +12,7 @@ puzzle_tag_links = Table(
     "puzzle_tag_links",
     Base.metadata,
     Column("puzzle_id", ForeignKey("puzzles.id"), primary_key=True),
-    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
 )
 
 
@@ -20,7 +20,7 @@ word_bank_tag_links = Table(
     "word_bank_tag_links",
     Base.metadata,
     Column("word_bank_id", ForeignKey("word_banks.id"), primary_key=True),
-    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
 )
 
 
@@ -28,7 +28,7 @@ dictionary_word_tag_links = Table(
     "dictionary_word_tag_links",
     Base.metadata,
     Column("word_id", ForeignKey("dictionary_words.id"), primary_key=True),
-    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
 )
 
 
@@ -36,7 +36,7 @@ dictionary_definition_tag_links = Table(
     "dictionary_definition_tag_links",
     Base.metadata,
     Column("definition_id", ForeignKey("dictionary_definitions.id"), primary_key=True),
-    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
 )
 
 
@@ -420,6 +420,7 @@ class PuzzleFeedToken(Base):
 
 class Puzzle(Base):
     __tablename__ = "puzzles"
+    __table_args__ = (Index("ix_puzzles_created_at_id", "created_at", "id"),)
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
     puzzle_type: Mapped[str] = mapped_column(String(40), index=True)

@@ -6,12 +6,15 @@ on:
 permissions:
   contents: write
   issues: read
+  packages: write
 
 jobs:
   publish:
     name: Verify and publish checksummed beta
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    outputs:
+      tag: ${{ steps.archive.outputs.tag }}
     steps:
       - name: Check out full history
         uses: actions/checkout@v7
@@ -37,6 +40,7 @@ jobs:
       - name: Prove clean installation and upgrade
         run: python scripts/prove_beta_release.py --baseline-ref HEAD^
       - name: Build checksummed source archive
+        id: archive
         run: |
           version=$(cat VERSION)
           tag="v$version"
@@ -44,6 +48,7 @@ jobs:
           git archive --format=tar.gz --prefix="puzzary-$version/" --output "$archive" HEAD
           sha256sum "$archive" > "$archive.sha256"
           printf 'VERSION=%s\nTAG=%s\nARCHIVE=%s\n' "$version" "$tag" "$archive" >> "$GITHUB_ENV"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,3 +58,9 @@ jobs:
             --title "Puzzary $TAG" \
             --notes-file "docs/releases/$TAG.md" \
             --prerelease
+
+  image:
+    needs: publish
+    uses: ./.github/workflows/publish-core-image.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}

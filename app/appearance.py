@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from contextlib import nullcontext
 from typing import Any
 
 from sqlalchemy import select
@@ -161,17 +162,33 @@ def available(db) -> list[dict]:
 def default_slug(db) -> str:
     setting = db.get(AppSetting, "appearance_default")
     requested = setting.value if setting and setting.value else "system"
-    active = BUILTIN_SLUGS | {theme.slug for theme, _ in normalized_installed(db)}
-    return requested if requested in active else "system"
+    return requested if requested in BUILTIN_SLUGS or custom_tokens(db, requested) else "system"
 
 
-def resolve(db, user: User | None) -> dict:
+def custom_tokens(db, slug: str) -> dict | None:
+    theme = db.scalar(select(AppearanceTheme).where(AppearanceTheme.slug == slug, AppearanceTheme.enabled.is_(True)))
+    if theme is None:
+        return None
+    try:
+        return validate_manifest(theme.manifest)["tokens"]
+    except ValueError:
+        return None
+
+
+def resolve(db, user: User | None, default: str | None = None) -> dict:
     requested = (user.appearance_theme or "").strip() if user else ""
-    active_custom = {theme.slug: manifest for theme, manifest in normalized_installed(db)}
-    slug = requested if requested in BUILTIN_SLUGS or requested in active_custom else default_slug(db)
-    tokens = LIGHT_TOKENS if slug == "light" else DARK_TOKENS if slug == "dark" else (
-        active_custom[slug]["tokens"] if slug in active_custom else None
-    )
+    if default is None:
+        setting = db.get(AppSetting, "appearance_default")
+        default = setting.value if setting else "system"
+    for slug in dict.fromkeys((requested, default, "system")):
+        if not slug:
+            continue
+        tokens = LIGHT_TOKENS if slug == "light" else DARK_TOKENS if slug == "dark" else None
+        if slug in BUILTIN_SLUGS:
+            break
+        tokens = custom_tokens(db, slug)
+        if tokens:
+            break
     scheme = "light dark" if slug == "system" else "dark" if tokens and _luminance(tokens["bg"]) < .35 else "light"
     return {"slug":slug, "preference":requested or "server", "tokens":tokens, "style":style(tokens) if tokens else "", "scheme":scheme}
 
@@ -192,22 +209,23 @@ def package_style(payload: Any) -> str:
 
 
 def template_context(request, default_base_url: str = "") -> dict:
-    with SessionLocal() as db:
+    request_db = getattr(request.state, "db_session", None)
+    with (nullcontext(request_db) if request_db is not None else SessionLocal()) as db:
         user = None
         user_id = request.session.get("user_id") if hasattr(request, "session") else None
         if user_id:
             candidate = db.get(User, int(user_id))
             if candidate and candidate.is_active and int(request.session.get("session_version", 0)) == int(candidate.session_version or 1):
                 user = candidate
-        name_setting = db.get(AppSetting, "instance_name")
-        language_setting = db.get(AppSetting, "instance_language")
-        base_url_setting = db.get(AppSetting, "public_base_url")
-        base_url = (base_url_setting.value if base_url_setting and base_url_setting.value else default_base_url).rstrip("/")
+        settings = dict(db.execute(select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(
+            ("instance_name", "instance_language", "public_base_url", "appearance_default"),
+        ))).all())
+        base_url = (settings.get("public_base_url") or default_base_url).rstrip("/")
         root_path = request.scope.get("root_path", "").rstrip("/")
         return {
-            "appearance": resolve(db, user),
-            "instance_name": (name_setting.value if name_setting and name_setting.value else "Puzzary"),
-            "instance_language": (language_setting.value if language_setting and language_setting.value else "en"),
+            "appearance": resolve(db, user, settings.get("appearance_default") or "system"),
+            "instance_name": settings.get("instance_name") or "Puzzary",
+            "instance_language": settings.get("instance_language") or "en",
             "social_brand_image": f"{base_url}{root_path}/static/brand/puzzary-512.png" if base_url else "",
         }
 

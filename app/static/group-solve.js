@@ -214,8 +214,11 @@
     }
     requestAnimationFrame(animatePresence);
   }
+  let presenceTimer, reconnectTimer;
   function connectPresence() {
     if (!ready || snapshot?.closed) return;
+    if (presenceSocket && presenceSocket.readyState <= WebSocket.OPEN) return;
+    clearTimeout(reconnectTimer);
     const url = new URL(`/api/groups/${id}/presence/ws`,location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url.href); presenceSocket = socket;
@@ -234,15 +237,21 @@
       if (presenceSocket !== socket) return;
       overlay.dataset.transport = 'polling';
       if (event.code !== 1008 && ready && !snapshot?.closed) {
-        setTimeout(connectPresence,reconnectDelay); reconnectDelay = Math.min(15000,reconnectDelay*2);
+        reconnectTimer = setTimeout(connectPresence,reconnectDelay);
+        reconnectDelay = Math.min(15000,reconnectDelay*2);
       }
     });
     socket.addEventListener('error',() => socket.close());
   }
+  function schedulePresence(delay) {
+    clearTimeout(presenceTimer);
+    if (ready) presenceTimer = setTimeout(presencePoll, delay);
+  }
   async function presencePoll() {
     if (!ready || snapshot?.closed) { presenceSocket?.close(); renderPresence([]); return; }
+    if (document.hidden) { schedulePresence(3000); return; }
     if (presenceSocket?.readyState === WebSocket.OPEN) {
-      sendPresence(); repositionPresence(); setTimeout(presencePoll,1000); return;
+      sendPresence(); repositionPresence(); schedulePresence(1000); return;
     }
     overlay.dataset.transport = 'polling';
     try {
@@ -252,9 +261,17 @@
       if ([401,403,409].includes(error.status)) { renderPresence([]); return; }
       if (performance.now()-presenceReceived > 4000) renderPresence([]);
     }
-    setTimeout(presencePoll,document.hidden ? 3000 : pointer ? 250 : 1000);
+    schedulePresence(pointer ? 250 : 1000);
   }
-  window.addEventListener('pagehide',() => { ready = false; presenceSocket?.close(); });
+  window.addEventListener('pagehide',() => {
+    ready = false;
+    clearTimeout(pollTimer);
+    clearTimeout(presenceTimer);
+    clearTimeout(reconnectTimer);
+    const socket = presenceSocket;
+    presenceSocket = null;
+    socket?.close();
+  });
   window.addEventListener('pageshow',event => {
     if (event.persisted) { ready = true; connectPresence(); presencePoll(); poll(); }
   });
@@ -594,24 +611,37 @@
       if (!error.status || error.status >= 500) setTimeout(connect,2000);
     }
   }
+  let pollTimer, polling = false;
+  function schedulePoll() {
+    clearTimeout(pollTimer);
+    if (ready) pollTimer = setTimeout(poll, document.hidden ? 10000 : 1000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      clearTimeout(pollTimer);
+      lastPoll = -Infinity;
+      poll();
+    }
+  });
   async function poll() {
-    if (!ready) return;
-    if (presenceSocket?.readyState === WebSocket.OPEN && performance.now()-lastPoll < 10000) { setTimeout(poll,1000); return; }
+    if (!ready || polling) return;
+    if (presenceSocket?.readyState === WebSocket.OPEN && performance.now()-lastPoll < 10000) { schedulePoll(); return; }
     if (!busy) {
+      polling = true;
       lastPoll = performance.now();
       const generation = mutation, stateVersion = stateGeneration;
       try {
         const data = await api(`/api/groups/${id}?focus=${encodeURIComponent(focus)}`);
         if (followPuzzle(data)) return;
-        if (busy || generation !== mutation || stateVersion !== stateGeneration || data.revision < snapshot.revision) { setTimeout(poll,1000); return; }
+        if (busy || generation !== mutation || stateVersion !== stateGeneration || data.revision < snapshot.revision) { schedulePoll(); return; }
         if (adapter && !Object.keys(diff(adapter.read(),baseline)).length) show(data);
         if (data.closed) { show(data); return; }
       } catch(error) {
         if (error.status === 401 || error.status === 403) { ready = false; block(true); status.textContent = error.message; return; }
         status.textContent = 'Connection interrupted. Reconnecting; unsent edits are kept.';
-      }
+      } finally { polling = false; }
     }
-    setTimeout(poll,1000);
+    schedulePoll();
   }
   connect();
 })();
