@@ -115,7 +115,7 @@ def child_check(scenario: str) -> None:
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0011_admin_indexes"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0012_puzzle_thumbnails"
     schema = inspect(engine)
     assert "ix_puzzles_created_at_id" in {index["name"] for index in schema.get_indexes("puzzles")}
     assert "ix_dictionary_word_tag_links_tag_id" in {
@@ -123,6 +123,7 @@ def child_check(scenario: str) -> None:
     }
     assert {"password_recovery_tokens", "native_auth_challenges", "native_recovery_codes",
             "native_authenticators", "native_auth_profiles"} <= set(inspect(engine).get_table_names())
+    assert {"puzzle_id", "image"} == {column["name"] for column in schema.get_columns("puzzle_thumbnails")}
     command.check(alembic_config())
 
 

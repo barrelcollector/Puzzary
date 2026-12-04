@@ -526,6 +526,29 @@
       {% endif %}
       {% if request.query_params.get("message") %}<p class="notice">{{ request.query_params.get("message") }}</p>{% endif %}
       {% if manual_form_error %}<p class="notice danger">{{ manual_form_error }}</p>{% endif %}
+      {% if is_edit %}
+        <section class="panel narrow-panel" id="library-thumbnail" aria-labelledby="library-thumbnail-title">
+          <h2 id="library-thumbnail-title">Library thumbnail</h2>
+          {% if thumbnail_exists %}
+            <img class="editor-library-thumbnail" src="/admin/puzzles/{{ selected_puzzle.id }}/thumbnail" alt="Current custom thumbnail">
+          {% endif %}
+          <p class="muted">Use a PNG, JPEG, or WebP image up to 8 MB and 16 megapixels. It appears wherever players can see this puzzle’s preview.</p>
+          <form method="post" action="/admin/puzzles/{{ selected_puzzle.id }}/thumbnail" enctype="multipart/form-data" data-web-form>
+            <input type="hidden" name="csrf" value="{{ thumbnail_csrf }}">
+            <label>Thumbnail image <input type="file" name="image" accept="image/png,image/jpeg,image/webp" required></label>
+            <div class="action-row">
+              <button type="submit">{{ "Replace thumbnail" if thumbnail_exists else "Set thumbnail" }}</button>
+            </div>
+          </form>
+          {% if thumbnail_exists %}
+            <form method="post" action="/admin/puzzles/{{ selected_puzzle.id }}/thumbnail" data-web-form>
+              <input type="hidden" name="csrf" value="{{ thumbnail_csrf }}">
+              <input type="hidden" name="thumbnail_action" value="remove">
+              <button type="submit" class="ghost-button">Remove custom thumbnail</button>
+            </form>
+          {% endif %}
+        </section>
+      {% endif %}
       <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
       <script type="application/json" id="manual-editor-values">{{ manual_meta.get("manual_editor_options", {}) | tojson }}</script>
       <form

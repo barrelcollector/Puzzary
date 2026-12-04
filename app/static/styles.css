@@ -1113,13 +1113,13 @@ button {
 
 .puzzle-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr));
   gap: 16px;
 }
 
 .puzzle-card {
   display: grid;
-  grid-template-rows: 190px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   color: var(--ink);
   text-decoration: none;
@@ -1138,18 +1138,49 @@ button {
 
 .puzzle-preview {
   display: grid;
+  position: relative;
   place-items: center;
   min-width: 0;
-  padding: 14px;
-  background: #fbfbf8;
+  height: clamp(176px, 22vw, 208px);
+  padding: 12px;
+  background: #f1f3ef;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
 }
 
+/* Artwork stays at its original aspect ratio, including tall images. */
+.puzzle-preview-artwork { padding: 0; }
+
+.library-thumbnail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #e9ede8;
+  opacity: 0;
+}
+
+.library-thumbnail.is-loaded { opacity: 1; }
+
+.editor-library-thumbnail {
+  display: block;
+  max-width: min(100%, 280px);
+  max-height: 180px;
+  margin-bottom: .75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+#library-thumbnail form + form { margin-top: .75rem; }
+
 .puzzle-card-body {
   display: grid;
+  align-content: start;
   gap: 8px;
   min-width: 0;
+  overflow-wrap: anywhere;
   padding: 14px;
 }
 
@@ -1159,7 +1190,8 @@ button {
   line-height: 1.2;
 }
 
-.puzzle-card-body p {
+.puzzle-card-body p,
+.puzzle-card-body .library-status-row {
   margin: 0;
 }
 
@@ -1170,13 +1202,21 @@ button {
   color: var(--muted);
 }
 
-.puzzle-card-meta {
+.puzzle-card-details {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
+.puzzle-card-details p { flex-basis: 100%; }
+.puzzle-progress-count { color: var(--muted); font-size: .84rem; }
+.puzzle-card-progress {
+  flex: 1 1 72px;
+  min-width: 0;
+  height: .55rem;
+  accent-color: var(--accent);
+}
 
-.puzzle-card-meta span,
 .puzzle-type-pill {
   width: fit-content;
   padding: 4px 8px;
@@ -1197,11 +1237,13 @@ button {
 .preview-word-grid,
 .preview-crossword-grid,
 .preview-sudoku-grid,
-.preview-cross-equations-grid {
+.preview-cross-equations-grid,
+.preview-blank-grid {
   display: grid;
-  grid-template-columns: repeat(var(--preview-grid-size), minmax(0, 1fr));
-  width: min(150px, 100%);
-  aspect-ratio: 1;
+  grid-template-columns: repeat(var(--preview-cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--preview-rows), minmax(0, 1fr));
+  width: min(100%, 196px, calc(152px * var(--preview-cols) / var(--preview-rows)));
+  aspect-ratio: var(--preview-cols) / var(--preview-rows);
   border: 2px solid var(--ink);
   background: #ffffff;
 }
@@ -1228,21 +1270,15 @@ button {
   border: 0;
 }
 
-.preview-word-chips {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-  margin-top: 10px;
+.preview-blank-grid {
+  background-image:
+    linear-gradient(90deg, #818e86 1px, transparent 1px),
+    linear-gradient(#818e86 1px, transparent 1px);
+  background-size: calc(100% / var(--preview-cols)) calc(100% / var(--preview-rows));
 }
 
-.preview-word-chips span {
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: #ffffff;
-  font-size: 11px;
-  font-weight: 800;
+.puzzle-preview-minesweeper .preview-blank-grid {
+  background-color: #d4ded6;
 }
 
 .preview-crossword-grid .block {
@@ -1258,9 +1294,9 @@ button {
 .preview-crossword-grid small {
   position: absolute;
   top: 1px;
-  left: 2px;
+  left: 1px;
   color: var(--muted);
-  font-size: 7px;
+  font-size: 6px;
   line-height: 1;
 }
 
@@ -1275,13 +1311,13 @@ button {
   color: var(--ink);
 }
 
-.preview-sudoku-grid span:nth-child(3n) {
-  border-right-width: 2px;
-}
+.preview-sudoku-grid .box-right { border-right-width: 2px; }
+.preview-sudoku-grid .box-bottom { border-bottom-width: 2px; }
 
-.preview-sudoku-grid span:nth-child(n + 19):nth-child(-n + 27),
-.preview-sudoku-grid span:nth-child(n + 46):nth-child(-n + 54) {
-  border-bottom-width: 2px;
+.preview-crossword-grid .player-entry,
+.preview-sudoku-grid .player-entry {
+  background: #deebf7;
+  color: #14436f;
 }
 
 .preview-cross-equations-grid .symbol,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, String, Table, Text, UniqueConstraint, false, func
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Table, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -459,6 +459,14 @@ class Puzzle(Base):
     notifications: Mapped[list[PuzzleNotification]] = relationship(
         back_populates="puzzle", cascade="all, delete-orphan"
     )
+    custom_thumbnail: Mapped[PuzzleThumbnail | None] = relationship(cascade="all, delete-orphan")
+
+
+class PuzzleThumbnail(Base):
+    __tablename__ = "puzzle_thumbnails"
+
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), primary_key=True)
+    image: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class PuzzleNotificationPreference(Base):
