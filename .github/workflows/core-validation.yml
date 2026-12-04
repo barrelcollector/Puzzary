@@ -95,7 +95,7 @@ jobs:
         run: python scripts/run_core_ci.py visual-smoke
       - name: Upload screenshots, reports, and visual diffs
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: responsive-visual-smoke
           path: visual-artifacts/smoke
