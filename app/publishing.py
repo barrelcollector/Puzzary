@@ -226,8 +226,7 @@ def admin_issue_editor(issue_id: str, request: Request, db: Session = Depends(ge
     user = c.require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    context = c.admin_context(request, db, user, "publishing")
-    context["selected_issue"] = find_issue(db, issue_id)
+    context = c.admin_context(request, db, user, "publishing", selected_issue=find_issue(db, issue_id))
     return c.templates.TemplateResponse(request, "admin.html", context)
 
 

@@ -25,6 +25,7 @@ from app.database import Base, SessionLocal, engine
 from app.main import SESSION_SECRET, hash_password
 from app.models import GroupMember, GroupSolve, PermissionAudit, Puzzle, PuzzleSeries, PuzzleSeriesEntry, User
 from app.puzzles import get_puzzle_type
+from app.schema_migrations import upgrade_database
 
 
 Base.metadata.drop_all(engine)
@@ -52,10 +53,11 @@ with SessionLocal() as db:
         ))
     db.commit()
 
-# Simulate an existing installation: startup must add the new tables without touching existing rows.
+# Simulate an existing installation upgraded by the production entry point.
 PuzzleSeriesEntry.__table__.drop(engine)
 PuzzleSeries.__table__.drop(engine)
 assert "puzzle_series" not in inspect(engine).get_table_names()
+upgrade_database()
 
 
 def session_cookie(user_id):

@@ -251,18 +251,22 @@
               </form>
             {% else %}<p class="muted">Add a published or scheduled puzzle to begin.</p>{% endfor %}
           </div>
-          <form method="post" action="/admin/series/{{ selected_series.id }}/entries">
+          <form method="post" action="/admin/series/{{ selected_series.id }}/entries" data-admin-puzzle-picker="series">
             <h3>Add stage</h3>
+            <label>Search puzzles <input type="search" data-puzzle-query></label>
             <label>Puzzle
-              <select name="puzzle_id" required>
+              <select name="puzzle_id" required data-puzzle-options>
                 <option value="">Choose a published or scheduled puzzle</option>
-                {% for puzzle in puzzles %}
-                  {% if puzzle_publication_state(puzzle) in ['published', 'scheduled'] %}
-                    <option value="{{ puzzle.id }}">{{ puzzle.title }} ({{ puzzle.puzzle_type }} / {{ puzzle_publication_state(puzzle) }}{% if puzzle_is_scheduled(puzzle) %} {{ local_datetime_label(puzzle.publish_at) }}{% endif %})</option>
-                  {% endif %}
+                {% for puzzle in series_choices["items"] %}
+                  <option value="{{ puzzle.id }}">{{ puzzle.label }}</option>
                 {% endfor %}
               </select>
             </label>
+            <div class="action-row">
+              <button type="button" class="ghost-button" data-puzzle-prev hidden>Previous results</button>
+              <button type="button" class="ghost-button" data-puzzle-next{% if not series_choices.has_more %} hidden{% endif %}>Next results</button>
+              <small role="status" data-puzzle-search-status></small>
+            </div>
             <label>After-stage message <input name="completion_message" maxlength="500" placeholder="Optional message shown after this stage"></label>
             <button type="submit">Add stage</button>
           </form>
@@ -369,7 +373,7 @@
                 <small>Auto-archives at {{ local_datetime_label(puzzle.auto_archive_at) }}</small>
               {% endif %}
             </div>
-            {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<form class="inline-form" method="post" action="/admin/puzzles/{{ puzzle.id }}/metadata">
+            {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<form class="inline-form" method="post" action="/admin/puzzles/{{ puzzle.id }}/metadata" data-web-form>
               <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
               <label>
                 Category
@@ -428,6 +432,7 @@
               {% if puzzle.access_password_hash %}<label><input type="checkbox" name="remove_access_password" value="true"> Remove puzzle access password</label>{% endif %}
               <div class="notice" data-completion-message-preview><strong>Completion preview:</strong> <span data-completion-message-preview-text>{{ puzzle.completion_message or 'Nice solve.' }}</span></div>
               <button type="submit">Save</button>
+              <small role="status" data-save-status></small>
             </form>{% endif %}
             {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}
             <details class="guest-link-manager">
@@ -872,11 +877,9 @@
         <article class="panel">
           {% if word_bank_mode(bank) == "automatic" %}
             <h2>Automatic Matches</h2>
-            <p class="muted">{{ word_bank_entries[bank.id] | default([]) | length }} entries match this bank's tags.</p>
+            <p class="muted">{{ bank_entry_count }} entries match this bank's tags.</p>
             <div class="list compact">
-              {% for entry in word_bank_entries[bank.id] | default([]) %}
-                {% set word = entry.word %}
-                {% set definition = entry.definition %}
+              {% for word, definition, _ in word_bank_entries %}
                 <a class="row" href="/admin/dictionary/{{ word.id }}">
                   <span>
                     <strong>{{ word.display_text or word.word }}</strong>
@@ -890,19 +893,13 @@
           {% else %}
             <h2>Manual Entries</h2>
             <div class="list compact">
-              {% for entry in word_bank_entries[bank.id] | default([]) %}
-                {% set word = entry.word %}
-                {% set definition = entry.definition %}
-                {% set link = namespace(id=0) %}
-                {% for bank_link in bank.word_links %}
-                  {% if bank_link.word_id == word.id %}{% set link.id = bank_link.id %}{% endif %}
-                {% endfor %}
+              {% for word, definition, link_id in word_bank_entries %}
                 <div class="row">
                   <span>
                     <strong>{{ word.display_text or word.word }}</strong>
                     <small>{% if definition %}{{ definition_clue(definition) or definition.definition }}{% else %}Any definition{% endif %}</small>
                   </span>
-                  <form method="post" action="/admin/word-banks/{{ bank.id }}/words/{{ link.id }}/delete"><button type="submit" class="danger-button">Remove</button></form>
+                  <form method="post" action="/admin/word-banks/{{ bank.id }}/words/{{ link_id }}/delete"><button type="submit" class="danger-button">Remove</button></form>
                 </div>
               {% else %}
                 <p class="muted">No manual entries yet.</p>
@@ -928,6 +925,13 @@
               </div>
               <button type="submit" disabled data-picker-submit>Add selected entry</button>
             </form>
+          {% endif %}
+          {% if bank_last_page > 1 %}
+            <nav class="action-row" aria-label="Word bank entry pages">
+              {% if tag_page > 1 %}<a class="ghost-link" href="?page={{ tag_page - 1 }}">Previous</a>{% endif %}
+              <span>Page {{ tag_page }} of {{ bank_last_page }}</span>
+              {% if tag_page < bank_last_page %}<a class="ghost-link" href="?page={{ tag_page + 1 }}">Next</a>{% endif %}
+            </nav>
           {% endif %}
         </article>
         <form id="archive-bank-{{ bank.id }}" method="post" action="/admin/word-banks/{{ bank.id }}/archive"></form>
@@ -1328,37 +1332,44 @@
             <div class="relationship-list">
               <div>
                 <h3>Words</h3>
-                {% for word in selected_tag.dictionary_words %}
-                  <a href="/admin/dictionary/{{ word.id }}">{{ word.word }}</a>
+                {% for word in tag_relationships.words %}
+                  <a href="/admin/dictionary/{{ word.id }}">{{ word.label }}</a>
                 {% else %}
                   <span class="muted">None</span>
                 {% endfor %}
               </div>
               <div>
                 <h3>Definitions</h3>
-                {% for definition in selected_tag.dictionary_definitions %}
-                  <a href="/admin/dictionary/{{ definition.word.id }}">{{ definition.word.word }}</a>
+                {% for definition in tag_relationships.definitions %}
+                  <a href="/admin/dictionary/{{ definition.id }}">{{ definition.label }}</a>
                 {% else %}
                   <span class="muted">None</span>
                 {% endfor %}
               </div>
               <div>
                 <h3>Word Banks</h3>
-                {% for bank in selected_tag.word_banks %}
-                  <a href="/admin/word-banks/{{ bank.id }}">{{ bank.name }}</a>
+                {% for bank in tag_relationships.word_banks %}
+                  <a href="/admin/word-banks/{{ bank.id }}">{{ bank.label }}</a>
                 {% else %}
                   <span class="muted">None</span>
                 {% endfor %}
               </div>
               <div>
                 <h3>Puzzles</h3>
-                {% for puzzle in selected_tag.puzzles %}
-                  <a href="/puzzles/{{ puzzle.id }}">{{ puzzle.title }}</a>
+                {% for puzzle in tag_relationships.puzzles %}
+                  <a href="/puzzles/{{ puzzle.id }}">{{ puzzle.label }}</a>
                 {% else %}
                   <span class="muted">None</span>
                 {% endfor %}
               </div>
           </div>
+            {% if relationship_last_page > 1 %}
+              <nav class="action-row" aria-label="Tag relationship pages">
+                {% if tag_page > 1 %}<a class="ghost-link" href="?page={{ tag_page - 1 }}">Previous</a>{% endif %}
+                <span>Page {{ tag_page }} of {{ relationship_last_page }}</span>
+                {% if tag_page < relationship_last_page %}<a class="ghost-link" href="?page={{ tag_page + 1 }}">Next</a>{% endif %}
+              </nav>
+            {% endif %}
           </section>
         </div>
       </section>
@@ -1856,6 +1867,7 @@
   <script src="/static/manual-builder.js?v=3"></script>
   <script src="/static/completion-message.js?v=1"></script>
   {% if section == "word_bank_detail" %}<script src="/static/word-bank-picker.js?v=1"></script>{% endif %}
-  {% if section == "publishing" %}<script src="/static/publishing.js?v=1"></script>{% endif %}
+  {% if section == "publishing" %}<script src="/static/publishing.js?v=2"></script>{% endif %}
+  {% if section in ("series", "publishing") %}<script src="/static/admin-puzzle-picker.js?v=1"></script>{% endif %}
   <script src="/static/admin-tag-picker.js?v=2"></script>
 {% endblock %}

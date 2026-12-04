@@ -59,9 +59,9 @@
   <main class="page">
     {% block content %}{% endblock %}
   </main>
-  {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script><script src="/static/pwa.js?v=2" defer></script>{% endif %}
+  {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script><script src="/static/pwa.js?v=3" defer></script>{% endif %}
   {% if current_user and not current_user.is_guest and not hide_app_chrome and not print_pdf_css %}<script src="/static/notifications.js?v=2" defer></script>{% endif %}
   {% block scripts %}{% endblock %}
-  {% if not print_pdf_css %}<script src="/static/web-forms.js?v=1" defer></script>{% endif %}
+  {% if not print_pdf_css %}<script src="/static/web-forms.js?v=2" defer></script>{% endif %}
 </body>
 </html>

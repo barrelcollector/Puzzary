@@ -29,15 +29,24 @@
   function configureWorker(registration) {
     const worker = navigator.serviceWorker.controller || registration?.active;
     worker?.postMessage({ type: "SET_USER_SCOPE", scope });
-    if (navigator.onLine) worker?.postMessage({ type: "SYNC_OFFLINE_PROGRESS" });
+    if (navigator.onLine && !document.hidden && scope !== "anonymous") {
+      worker?.postMessage({ type: "SYNC_OFFLINE_PROGRESS" });
+    }
   }
 
   showConnectivity();
   window.addEventListener("online", () => {
     showConnectivity();
-    navigator.serviceWorker.controller?.postMessage({ type: "SYNC_OFFLINE_PROGRESS" });
+    if (!document.hidden && scope !== "anonymous") {
+      navigator.serviceWorker.controller?.postMessage({ type: "SYNC_OFFLINE_PROGRESS" });
+    }
   });
   window.addEventListener("offline", showConnectivity);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && navigator.onLine && scope !== "anonymous") {
+      navigator.serviceWorker.controller?.postMessage({ type: "SYNC_OFFLINE_PROGRESS" });
+    }
+  });
 
   const scope = document.body.dataset.userScope || "anonymous";
   const priorScope = localStorage.getItem("puzzary-user-scope");
@@ -54,7 +63,9 @@
         if (worker.state === "installed" && navigator.serviceWorker.controller) showUpdate(worker);
       });
     });
-    window.setInterval(() => registration.update().catch(() => {}), 60 * 60 * 1000);
+    window.setInterval(() => {
+      if (!document.hidden) registration.update().catch(() => {});
+    }, 60 * 60 * 1000);
   }).catch(() => {});
 
   refresh?.addEventListener("click", () => {

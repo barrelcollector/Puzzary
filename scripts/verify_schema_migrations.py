@@ -47,6 +47,10 @@ def child_check(scenario: str) -> None:
             db.commit()
 
         with engine.begin() as connection:
+            for index in ("ix_puzzle_tag_links_tag_id", "ix_word_bank_tag_links_tag_id",
+                          "ix_dictionary_word_tag_links_tag_id", "ix_dictionary_definition_tag_links_tag_id",
+                          "ix_puzzles_created_at_id"):
+                connection.execute(text(f"DROP INDEX {index}"))
             for table in ("native_auth_challenges", "native_recovery_codes", "native_authenticators",
                           "native_auth_profiles", "password_recovery_tokens"):
                 connection.execute(text(f"DROP TABLE {table}"))
@@ -111,7 +115,12 @@ def child_check(scenario: str) -> None:
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_native_auth"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0011_admin_indexes"
+    schema = inspect(engine)
+    assert "ix_puzzles_created_at_id" in {index["name"] for index in schema.get_indexes("puzzles")}
+    assert "ix_dictionary_word_tag_links_tag_id" in {
+        index["name"] for index in schema.get_indexes("dictionary_word_tag_links")
+    }
     assert {"password_recovery_tokens", "native_auth_challenges", "native_recovery_codes",
             "native_authenticators", "native_auth_profiles"} <= set(inspect(engine).get_table_names())
     command.check(alembic_config())

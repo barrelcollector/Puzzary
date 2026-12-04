@@ -131,6 +131,9 @@ navigation. The preference is stored per account. Both layouts use the same
 paginated queries, permissions, forms, and actions; the Old layout remains
 available for comparison until its removal is explicitly approved.
 
+The [admin performance benchmark](admin-performance.md) records query limits
+and comparable timings for small and large libraries and concurrent tabs.
+
 The large-library regression fixture uses 65 puzzles and 40 tags. The previous
 puzzle page rendered all 65 puzzle cards and up to 2,600 tag checkboxes in its
 initial response. The default page now renders 25 puzzle cards (10 in the
