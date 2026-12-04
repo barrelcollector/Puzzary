@@ -14,7 +14,7 @@ features, automation, and extension development.
 - [HTTPS and trusted reverse proxies](https-tls.md): public URLs, secure cookies,
   forwarding rules, native TLS, and verification.
 - [Security policy](../SECURITY.md): supported versions and private reporting.
-- [Release notes](releases/v0.1.0-beta.1.md): current beta scope and upgrade
+- [Release notes](releases/v0.1.0-beta.2.md): current beta scope and upgrade
   warnings.
 
 ## Use and administer

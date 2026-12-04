@@ -2,6 +2,11 @@ name: Publish beta release
 
 on:
   workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Previous release or Git revision used to create the upgrade fixture
+        required: false
+        default: HEAD^
 
 permissions:
   contents: write
@@ -38,7 +43,9 @@ jobs:
       - name: Verify release metadata
         run: PYTHONPATH=. python scripts/verify_release_metadata.py
       - name: Prove clean installation and upgrade
-        run: python scripts/prove_beta_release.py --baseline-ref HEAD^
+        env:
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+        run: python scripts/prove_beta_release.py --baseline-ref "$BASELINE_REF"
       - name: Build checksummed source archive
         id: archive
         run: |

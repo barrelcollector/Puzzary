@@ -6,6 +6,8 @@ are versioned independently in their own repositories.
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-04
+
 ### Added
 
 - A secure, resumable first-run setup wizard with instance, authentication,
@@ -15,12 +17,24 @@ are versioned independently in their own repositories.
   email verification, safe default roles, web and API signup, abuse controls,
   audit history, and explicit separation from OpenID Connect identity linking.
 
+- Native passkeys and MFA, password recovery, and email or link invitations for
+  local accounts.
+- Core release notifications with configurable GitHub checks and prerelease support.
+- Install options for Docker Compose and Unraid Docker Manager.
+- Offline solving for supported puzzles, with per-puzzle controls for offline access.
+- Opt-in public social previews for puzzles and series.
+- Responsive library previews, player progress, and custom thumbnail uploads.
+
 ### Changed
 
 - Puzzle implementations, templates, browser assets, module-specific guides,
   and packaged content now have one canonical home in the official package
   repository. Core loads installed packages and reports missing modules without
   silently substituting a core implementation.
+
+- Faster admin pages and less background polling across open tabs.
+- In-place validation and styled error pages for browser workflows.
+- Group Solve moderation and spectator controls, plus blank and current-state printing.
 
 ## [0.1.0-beta.1] - 2026-11-20
 
@@ -41,5 +55,6 @@ are versioned independently in their own repositories.
 - Public beta. Back up the PostgreSQL database and application data before
   upgrading.
 
-[Unreleased]: https://github.com/barrelcollector/Puzzary/compare/v0.1.0-beta.1...HEAD
+[Unreleased]: https://github.com/barrelcollector/Puzzary/compare/v0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/barrelcollector/Puzzary/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/barrelcollector/Puzzary/releases/tag/v0.1.0-beta.1

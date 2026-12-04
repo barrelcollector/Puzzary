@@ -111,7 +111,7 @@ The running server exposes its current OpenAPI documentation at `/docs`.
 ## Project status
 
 Puzzary is public beta software. Review the [changelog](CHANGELOG.md), the
-[current beta release notes](docs/releases/v0.1.0-beta.1.md), and the
+[current beta release notes](docs/releases/v0.1.0-beta.2.md), and the
 [security policy](SECURITY.md) before operating a public installation. Back up
 the PostgreSQL database and application data before every upgrade.
 
