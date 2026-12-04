@@ -1,6 +1,7 @@
 """Exercise browser form recovery and API error compatibility against isolated data."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -12,7 +13,15 @@ from qa_runtime import qa_directory
 root = qa_directory("web-errors")
 database = root / "web-errors.sqlite"
 database.unlink(missing_ok=True)
-os.environ.update({
+requests = root / "update-requests"
+status_dir = root / "update-status"
+requests.mkdir(exist_ok=True)
+status_dir.mkdir(exist_ok=True)
+(requests / "request.json").unlink(missing_ok=True)
+(status_dir / "status.json").write_text(json.dumps({"phase": "idle", "heartbeat": int(time.time())}), encoding="utf-8")
+updater_env = {"PUZZARY_CORE_UPDATE_REQUESTS": str(requests), "PUZZARY_CORE_UPDATE_STATUS": str(status_dir)}
+test_release = "v999.0.0-beta.1"
+os.environ.update(updater_env | {
     "DATABASE_URL": f"sqlite:///{database.as_posix()}",
     "APP_BASE_URL": "http://127.0.0.1:8831",
     "SESSION_SECRET": "isolated-web-error-test",
@@ -24,7 +33,7 @@ from sqlalchemy import func, select
 
 from app.database import Base, SessionLocal, engine
 from app.main import hash_password, issue_api_token
-from app.models import Puzzle, User
+from app.models import AppSetting, Puzzle, User
 
 
 Base.metadata.create_all(engine)
@@ -40,6 +49,10 @@ with SessionLocal() as db:
         permission_overrides={"roles.manage": True, "users.disable": True, "users.view": True},
     )
     db.add_all([admin, player, delegated])
+    db.add(AppSetting(key="core_update_cache", value=json.dumps({
+        "checked": int(time.time()), "attempted": int(time.time()),
+        "releases": {"stable": "", "prerelease": test_release},
+    })))
     db.flush()
     admin_id, player_id = admin.id, player.id
     db.add(Puzzle(
@@ -112,6 +125,22 @@ try:
         assert saved.value.ok
         page.goto(update_page)
         expect(page.get_by_label("Release channel")).to_have_value("prerelease")
+        install_path = "/api/core/updates/install"
+        assert website.post(install_path, data={"target": test_release}).status == 401
+        player_headers = {"Authorization": f"Bearer {player_token}"}
+        assert website.post(install_path, data={"target": test_release}, headers=player_headers).status == 403
+        assert api.post(install_path, data={"target": "v999.0.0-beta.2"}).status == 409
+        with page.expect_response(lambda response: response.url.endswith(update_page) and response.request.method == "POST") as queued:
+            page.get_by_role("button", name=f"Install update {test_release}").click()
+        assert queued.value.ok
+        page.goto(update_page)
+        expect(page.get_by_role("status")).to_contain_text("The update is queued")
+        expect(page.get_by_role("button", name=f"Install update {test_release}")).to_have_count(0)
+        record = json.loads((requests / "request.json").read_text(encoding="utf-8"))
+        assert record["tag"] == test_release and len(record["id"]) == 32
+        assert api.post(install_path, data={"target": test_release}).status == 409
+        assert api.get("/api/core/updates").json()["installer"]["busy"]
+        assert json.loads((requests / "request.json").read_text(encoding="utf-8")) == record
 
         page.goto("/admin/users")
         page.get_by_role("button", name="Add user").click()

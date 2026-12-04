@@ -81,6 +81,45 @@ and secrets. Recreating the app runs pending migrations. Check its logs,
 the matching database dump and appdata snapshot before starting the older
 image.
 
+## Optional Core update installer
+
+The [host updater script](../scripts/puzzary-core-updater.sh) supports a standalone
+Docker app named `puzzary`, a dedicated PostgreSQL container named
+`puzzary-db`, and a `puzzary-net` bridge. The app uses HTTP on port 8790 with
+`<appdata>/data` mounted at `/data` and a host-owned `<appdata>/.env` file.
+The database and role are named `puzzary`. The database role must be able to
+create and rename databases for rollback. The updater can also use host-defined
+container names, bridge, and published port. Compose-managed or customized
+containers use the manual upgrade procedure above.
+
+Create `<appdata>/core-updater/requests` and `<appdata>/core-updater/status`.
+Keep the containing directory, the status directory, the app environment
+file and the script writable only by the host administrator. Give the
+application account write access to the requests directory and read access
+to status. Configure these two extra mounts and environment variables on the
+app container:
+
+| Host path under appdata | Container path | Mode | Environment variable |
+| --- | --- | --- | --- |
+| `core-updater/requests` | `/run/puzzary-updater/requests` | Read/write | `PUZZARY_CORE_UPDATE_REQUESTS` |
+| `core-updater/status` | `/run/puzzary-updater/status` | Read-only | `PUZZARY_CORE_UPDATE_STATUS` |
+
+Set each variable to its corresponding container path. Run the script with the
+absolute appdata path as its only argument, from a host scheduler about once
+per minute, and capture its output in a host-only log. Keep the script outside
+application-writable mounts. Do not pass the Docker socket to Puzzary. The host
+worker accepts version tags from the official Core repository, verifies the
+downloaded image against the release commit, and installs only newer versions.
+
+Under **Admin → Settings → Core updates**, check for releases on the desired
+channel and select **Install update** when it appears. Allow a short outage while
+the app is backed up and restarted. Return to the page to see the result. The
+updater keeps checked database and file backups and moves the prior app image
+to the `puzzary:managed-rollback` tag. If the new app fails its startup checks,
+the worker attempts to restore the previous app and data. An interrupted or
+failed rollback requires inspecting the host log, saved container, and backups
+before clearing the recorded failure. Leave the PostgreSQL container running.
+
 ## Community Applications submission
 
 The public Core repository carries the template under `templates/` and
