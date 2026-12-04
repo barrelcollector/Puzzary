@@ -1645,6 +1645,7 @@
       <section class="puzzle-head">
         <div>
           <h1>Settings</h1>
+          {% if current_user.can('settings.manage') %}<a class="ghost-link" href="/admin/settings/native-auth">Local MFA policy</a>{% endif %}
           <p class="muted">Configure public links used by QR codes, print previews, setup links, and API responses.</p>
         </div>
         {% if current_user.can('settings.manage') %}<a class="button-link ghost-button" href="/admin/setup">Configuration checklist</a>{% endif %}

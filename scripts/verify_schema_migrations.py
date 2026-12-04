@@ -47,12 +47,15 @@ def child_check(scenario: str) -> None:
             db.commit()
 
         with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE puzzles DROP COLUMN public_share_preview"))
-            connection.execute(text("ALTER TABLE puzzle_series DROP COLUMN public_share_preview"))
+            for table in ("native_auth_challenges", "native_recovery_codes", "native_authenticators",
+                          "native_auth_profiles", "password_recovery_tokens"):
+                connection.execute(text(f"DROP TABLE {table}"))
         if scenario == "current":
-            command.stamp(alembic_config(), "0007_admin_layout")
+            command.stamp(alembic_config(), "0008_public_share_previews")
         if scenario == "legacy":
             with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE puzzles DROP COLUMN public_share_preview"))
+                connection.execute(text("ALTER TABLE puzzle_series DROP COLUMN public_share_preview"))
                 connection.execute(text("ALTER TABLE users DROP COLUMN permissions_initialized"))
                 connection.execute(text("ALTER TABLE users DROP COLUMN permission_overrides"))
                 connection.execute(text("ALTER TABLE users DROP COLUMN appearance_theme"))
@@ -108,7 +111,9 @@ def child_check(scenario: str) -> None:
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_public_share_previews"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_native_auth"
+    assert {"password_recovery_tokens", "native_auth_challenges", "native_recovery_codes",
+            "native_authenticators", "native_auth_profiles"} <= set(inspect(engine).get_table_names())
     command.check(alembic_config())
 
 

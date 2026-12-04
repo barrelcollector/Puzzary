@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Sign-in security - Puzzary{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <h1>Sign-in security</h1>
+  {% if request.query_params.get("message") %}<p class="notice" role="status">{{ request.query_params.get("message") }}</p>{% endif %}
+  {% if enrollment_only %}
+    <p class="notice">Set up an authenticator to finish signing in.</p>
+  {% else %}
+    <p><a href="/account">Back to account</a></p>
+  {% endif %}
+
+  {% if not local_enabled %}
+    <p>Manage sign-in verification through your identity provider.</p>
+  {% elif not allowed %}
+    <p class="notice danger">Authenticator setup needs an HTTPS Public Base URL.</p>
+  {% endif %}
+  {% if local_enabled and not recent %}
+    <p><a class="button-link" href="/login?local=1&amp;return_to=/account/security">Sign in locally to make changes</a></p>
+  {% endif %}
+
+  {% if factors %}
+    <h2>Registered authenticators</h2>
+    <div class="list">
+      {% for factor in factors %}
+        <div class="row">
+          <div>
+            <strong>{{ factor.name }}</strong>
+            <small>{{ {'totp': 'Authenticator app', 'passkey': 'Passkey', 'security_key': 'Security key'}[factor.kind] }}</small>
+            <small>Added {{ factor.created_at.strftime('%Y-%m-%d') }}{% if factor.last_used_at %} · Last used {{ factor.last_used_at.strftime('%Y-%m-%d') }}{% endif %}</small>
+          </div>
+          {% if recent and not enrollment_only and (not required or factors | length > 1) %}
+            <form method="post" action="/account/security/remove" data-web-form>
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="factor_id" value="{{ factor.id }}">
+              <button type="submit" class="danger-button" aria-label="Remove {{ factor.name }}">Remove</button>
+            </form>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    {% if required and factors | length == 1 %}<p class="muted">Add a replacement before removing your last required authenticator.</p>{% endif %}
+  {% endif %}
+
+  {% if recent and allowed %}
+    <h2>Add an authenticator</h2>
+    <p class="notice danger" role="alert" data-native-error hidden></p>
+    <form data-native-webauthn="register" data-csrf="{{ csrf_token }}">
+      <label>Authenticator name <input name="name" required maxlength="80" placeholder="My phone or security key"></label>
+      <label>Sign-in method
+        <select name="kind">
+          <option value="passkey">Passkey for passwordless sign-in</option>
+          <option value="security_key">Physical security key for verification after a password</option>
+        </select>
+      </label>
+      <button type="submit">Add passkey or security key</button>
+    </form>
+    <form method="post" action="/account/security/totp/start">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <label>Authenticator app name <input name="name" required maxlength="80" placeholder="My authenticator app"></label>
+      <button type="submit" class="ghost-button">Set up an authenticator app</button>
+    </form>
+    {% if totp_secret %}
+      <section class="panel" aria-labelledby="totp-setup">
+        <h3 id="totp-setup">Confirm your authenticator app</h3>
+        <p>Scan the QR code or enter the setup key in your authenticator app.</p>
+        <img src="data:image/svg+xml;base64,{{ totp_qr }}" alt="Authenticator app setup QR code" width="192" height="192" style="background:white">
+        <label>Manual setup key <input readonly value="{{ totp_secret }}" autocomplete="off" spellcheck="false"></label>
+        <form method="post" action="/account/security/totp/confirm" data-web-form>
+          <input type="hidden" name="csrf" value="{{ csrf_token }}">
+          <label>Current code <input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"></label>
+          <button type="submit">Confirm authenticator</button>
+        </form>
+      </section>
+    {% endif %}
+  {% endif %}
+
+  {% if recent and factors and not enrollment_only %}
+    <h2>Verification preference</h2>
+    <form method="post" action="/account/security/preferences" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <label>Show first after entering a password
+        <select name="method">
+          <option value="code"{% if preferred_method == "code" %} selected{% endif %}>Authenticator or recovery code</option>
+          <option value="key"{% if preferred_method == "key" %} selected{% endif %}>Security key or passkey, if available</option>
+        </select>
+      </label>
+      <button type="submit" class="ghost-button">Save preference</button>
+    </form>
+    <h2>Recovery codes</h2>
+    {% if codes %}
+      <p class="notice">Save these one-time codes now. Each code works once after entering your password.</p>
+      <ul>{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+    {% endif %}
+    <form method="post" action="/account/security/recovery-codes">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <button type="submit" class="ghost-button">Generate new recovery codes</button>
+    </form>
+  {% endif %}
+</section>
+<script src="/static/native-auth.js?v=1" defer></script>
+{% endblock %}

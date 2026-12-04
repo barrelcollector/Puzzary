@@ -231,6 +231,7 @@ def authorize_request(request, db, user, administrative=False):
     if path.startswith('/admin/users') or path in ['/api/users','/web/users'] or name == 'api_delete_user':
         permission = {'admin_create_user':'users.create','create_user':'users.create',
                       'admin_email_user_invitation':'users.create',
+                      'admin_native_recovery':'users.reset',
                       'save_user_permissions':'roles.manage',
                       'admin_delete_user':'users.disable','api_delete_user':'users.disable',
                       'admin_update_user':'users.edit','admin_reset_user_password':'users.reset',

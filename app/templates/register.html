@@ -27,10 +27,15 @@
           <input name="display_name" value="{{ display_name }}" autocomplete="username" minlength="2" maxlength="80" required aria-describedby="registration-name-help"{% if invite_name_locked %} readonly{% endif %}>
           <small id="registration-name-help" class="muted">{{ 'Your administrator chose this username.' if invite_name_locked else 'Used to sign in and shown to other players.' }}</small>
         </label>
-        {% if invitation %}<div data-invite-email{% if not invite_email_required %} hidden{% endif %}>{% endif %}
+        {% if invitation %}<div data-invite-email{% if not email %} hidden{% endif %}>{% endif %}
         <label>
           Email address
-          <input name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="255"{% if not invitation or invite_email_required %} required{% else %} disabled{% endif %}>
+          {% if invitation %}
+            <input value="{{ email }}" type="email" readonly aria-describedby="invitation-email-help">
+            <small id="invitation-email-help" class="muted">Your administrator set this email address.</small>
+          {% else %}
+            <input name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="255" required>
+          {% endif %}
         </label>
         {% if invitation %}</div>{% endif %}
         <label>
@@ -84,9 +89,9 @@
     if (invitation.name_locked) {
       document.getElementById("registration-name-help").textContent = "Your administrator chose this username.";
     }
-    form.querySelector("[data-invite-email]").hidden = !invitation.email_required;
-    form.elements.email.disabled = !invitation.email_required;
-    form.elements.email.required = invitation.email_required;
+    const emailField = form.querySelector("[data-invite-email]");
+    emailField.querySelector("input").value = invitation.email;
+    emailField.hidden = !invitation.email;
     form.hidden = false;
     notice.hidden = true;
   } catch {

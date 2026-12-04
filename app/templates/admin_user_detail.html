@@ -70,6 +70,17 @@
 </section>
 <section class="user-tab-panel" role="tabpanel" id="user-panel-security" aria-labelledby="user-tab-security" data-user-panel="security" {% if active_tab != 'security' %}hidden{% endif %}><h2>Authentication and Security</h2>
 {% set reset_label = 'Create new invitation link' if managed_user.registration_source in ('admin_invite', 'admin_invite_open') else 'Reset Password' %}
+{% if native_recovery_csrf %}
+<details class="panel">
+  <summary>Replace native authenticators</summary>
+  <p>Revokes this user’s sessions, passkeys, authenticator apps, and recovery codes. They must sign in with their local password and set up a new authenticator.</p>
+  <form method="post" action="/admin/users/{{ managed_user.id }}/native-recovery" data-web-form>
+    <input type="hidden" name="csrf" value="{{ native_recovery_csrf }}">
+    <label class="check-row"><input type="checkbox" name="confirmed" value="true" required> Require new authenticator setup</label>
+    <button class="danger-button" type="submit">Start recovery</button>
+  </form>
+</details>
+{% endif %}
 {% for capability, endpoint, label, heading, value in [('users.reset','reset-password',reset_label,'Password','Setup required' if managed_user.must_change_password or not managed_user.password_hash else 'Configured'),('users.sessions','revoke-sessions','Revoke Sessions','Sessions','Last login: ' ~ (managed_user.last_login_at or 'Never')),('users.tokens','api-token','Rotate API Token','API token',(managed_user.api_token_prefix ~ '...') if managed_user.api_token_prefix else 'Not configured')] %}
 <div class="user-security-row"><div><h3>{{ heading }}</h3><p class="muted">{{ value }}</p></div>
 {% if can_edit_target and current_user.can(capability) %}<form method="post" action="/admin/users/{{ managed_user.id }}/{{ endpoint }}"><button class="ghost-button">{{ label }}</button></form>{% endif %}</div>

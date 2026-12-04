@@ -34,6 +34,13 @@
       </label>
       <button type="submit">Log in</button>
     </form>
+    {% if native_passkeys_available %}
+      <button type="button" class="ghost-button" data-native-webauthn="sign-in"
+              data-csrf="{{ native_csrf }}" data-return-to="{{ return_to }}">Sign in with a passkey</button>
+      <p class="notice danger" role="alert" data-native-error hidden></p>
+      <script src="/static/native-auth.js?v=1" defer></script>
+    {% endif %}
+    {% if password_recovery_available %}<p><a href="/password/recover">Forgot password?</a></p>{% endif %}
     {% if public_registration_available %}
     <p class="muted registration-link">Need an account? <a href="/register">Create account</a></p>
     {% endif %}

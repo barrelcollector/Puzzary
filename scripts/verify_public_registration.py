@@ -45,12 +45,14 @@ from app.database import Base, SessionLocal, engine
 from app.main import (
     cleanup_stale_registrations,
     hash_password,
+    hash_secret,
     normalized_identity,
+    password_recovery_binding,
     set_app_setting,
     utcnow,
     verify_password,
 )
-from app.models import AppSetting, OIDCIdentity, PermissionAudit, PermissionRole, User
+from app.models import AppSetting, OIDCIdentity, PasswordRecoveryToken, PermissionAudit, PermissionRole, User
 from app.permissions import PLAYER, initialize_permissions
 from app.server import FeedTokenLogFilter
 
@@ -199,6 +201,8 @@ try:
         # Registration is closed by default in both UI and API.
         login_html = anonymous.get(BASE + "/login").text()
         assert "Create account" not in login_html
+        assert "Forgot password?" not in login_html
+        assert anonymous.get(BASE + "/password/recover").status == 404
         assert anonymous.get(BASE + "/register").status == 404
         disabled_api = anonymous.post(BASE + "/api/register", data={
             "display_name": "Closed User", "email": "closed@example.test", "password": "Closed-test-123",
@@ -400,10 +404,12 @@ try:
         invites.get_by_role("button", name="Add user").click()
         dialog = invites.get_by_role("dialog")
         dialog.locator('input[name="display_name"]').fill("Invited from UI")
+        dialog.get_by_label("Email", exact=True).fill("invite@example.test")
         dialog.get_by_role("button", name="Create User").click()
         expect(invites.get_by_role("button", name="Copy link")).to_be_visible()
         invites.get_by_text("Share via email", exact=True).click()
-        invites.get_by_label("Recipient email").fill("invite@example.test")
+        expect(invites.get_by_label("Recipient email")).to_have_value("invite@example.test")
+        expect(invites.get_by_label("Recipient email")).not_to_be_editable()
         invites.get_by_role("button", name="Send invitation").click()
         expect(invites.get_by_text("Invitation sent.", exact=True)).to_be_visible()
         assert anonymous.get(BASE + "/register").status == 404
@@ -428,16 +434,19 @@ try:
         username = setup_page.locator('input[name="display_name"]')
         expect(username).to_have_value("Invited from UI")
         expect(username).not_to_be_editable()
-        setup_page.get_by_label("Email address").fill("wrong@example.test")
+        assigned_email = setup_page.locator("[data-invite-email] input")
+        expect(assigned_email).to_have_value("invite@example.test")
+        expect(assigned_email).not_to_be_editable()
         invite_password = setup_page.locator('input[name="password"]')
         invite_password.fill("Invited-test-123")
-        setup_page.get_by_label("Confirm password").fill("Invited-test-123")
+        setup_page.get_by_label("Confirm password").fill("Different-test-123")
         setup_page.get_by_role("button", name="Accept invitation").click()
-        expect(setup_page.get_by_role("alert")).to_contain_text("Enter the email address that received this invitation")
+        expect(setup_page.get_by_role("alert")).to_contain_text("Passwords do not match")
         expect(username).to_have_value("Invited from UI")
         expect(username).not_to_be_editable()
         expect(invite_password).to_have_value("")
-        setup_page.get_by_label("Email address").fill("invite@example.test")
+        expect(assigned_email).to_have_value("invite@example.test")
+        expect(assigned_email).not_to_be_editable()
         invite_password.fill("Invited-test-123")
         setup_page.get_by_label("Confirm password").fill("Invited-test-123")
         before_activation = len(MESSAGES)
@@ -447,6 +456,7 @@ try:
         with SessionLocal() as db:
             accepted = db.get(User, pending_user_id)
             assert accepted.is_active and accepted.email_verified_at and accepted.reset_token_hash is None
+            assert accepted.email == accepted.email_normalized == "invite@example.test"
             assert {role.id for role in accepted.roles} == pending_roles
         assert login(invited, "Invited from UI", "Invited-test-123").headers["location"] == "/library"
         setup_page.goto(link.group(0))
@@ -510,6 +520,85 @@ try:
         expired_form.goto(fallback.json()["setup_url"])
         expect(expired_form.get_by_role("alert")).to_contain_text("invalid or expired")
 
+        # Recovery uses verified local accounts independently of public registration.
+        recovery_session = browser.new_context()
+        assert login(recovery_session, "Invited from UI", "Invited-test-123").headers["location"] == "/library"
+        recovery = browser.new_page()
+        recovery.goto(BASE + "/login")
+        recovery.get_by_role("link", name="Forgot password?").click()
+        recovery.get_by_label("Email address").fill("invite@example.test")
+        before_recovery = len(MESSAGES)
+        recovery.get_by_role("button", name="Send reset link").click()
+        expect(recovery.get_by_role("status")).to_contain_text("If that email is eligible")
+        for _ in range(80):
+            if len(MESSAGES) > before_recovery:
+                break
+            time.sleep(0.05)
+        assert len(MESSAGES) == before_recovery + 1
+        reset_mail = Parser(policy=policy.default).parsestr(MESSAGES[-1])
+        assert reset_mail["To"] == "invite@example.test"
+        recovery_link = re.search(
+            rf"{re.escape(BASE)}/password/recover/reset#token=([A-Za-z0-9_-]+)", reset_mail.get_content(),
+        )
+        assert recovery_link and "30 minutes" in reset_mail.get_content()
+        with SessionLocal() as db:
+            recorded = db.get(PasswordRecoveryToken, pending_user_id)
+            assert recorded and recorded.token_hash != recovery_link.group(1)
+        assert recovery_session.request.get(BASE + "/library", max_redirects=0).ok
+        unknown = anonymous.post(BASE + "/api/password/recovery", data={"email": "unlisted@example.test"})
+        cooldown = anonymous.post(BASE + "/api/password/recovery", data={"email": "invite@example.test"})
+        assert unknown.status == cooldown.status == 202 and unknown.json() == cooldown.json()
+        assert len(MESSAGES) == before_recovery + 1
+        assert "secret-do-not-echo" not in anonymous.post(BASE + "/api/password/recovery/confirm", data={
+            "token": ["secret-do-not-echo"], "password": {"secret-do-not-echo": "invalid"},
+        }).text()
+        assert FeedTokenLogFilter.redact(
+            "GET /password/recover/reset?token=secret-do-not-echo HTTP/1.1"
+        ) == "GET /password/recover/reset?token=[REDACTED] HTTP/1.1"
+
+        recovery.goto(recovery_link.group(0))
+        assert "#token=" not in recovery.url
+        recovery.get_by_label("New password").fill("weak-lowercase")
+        recovery.get_by_label("Confirm password").fill("weak-lowercase")
+        recovery.get_by_role("button", name="Reset password").click()
+        expect(recovery.get_by_role("alert")).to_contain_text("uppercase and lowercase")
+        recovery.get_by_label("New password").fill("Recovered-test-123")
+        recovery.get_by_label("Confirm password").fill("Recovered-test-123")
+        recovery.get_by_role("button", name="Reset password").click()
+        recovery.wait_for_url("**/login?message=*")
+        assert recovery_session.request.get(BASE + "/library", max_redirects=0).status == 303
+        assert "Invalid" in login(recovery_session, "Invited from UI", "Invited-test-123").headers["location"]
+        assert login(recovery_session, "Invited from UI", "Recovered-test-123").headers["location"] == "/library"
+        reused = anonymous.post(BASE + "/api/password/recovery/confirm", data={
+            "token": recovery_link.group(1), "password": "Other-test-123",
+        })
+        assert reused.status == 400 and "invalid or expired" in reused.json()["detail"]
+        with SessionLocal() as db:
+            assert db.get(PasswordRecoveryToken, pending_user_id) is None
+            expired_secret = "e" * 43
+            user = db.get(User, pending_user_id)
+            record = PasswordRecoveryToken(
+                user_id=user.id, token_hash=hash_secret(expired_secret),
+                account_binding=password_recovery_binding(user),
+                issued_at=utcnow() - timedelta(hours=1), expires_at=utcnow() - timedelta(minutes=1),
+            )
+            db.add(record)
+            db.commit()
+        expired = anonymous.post(BASE + "/api/password/recovery/confirm", data={
+            "token": expired_secret, "password": "Other-test-123",
+        })
+        assert expired.status == 400
+
+        # A token issued while local login was available cannot bypass a later SSO-only policy.
+        with SessionLocal() as db:
+            db.get(PasswordRecoveryToken, pending_user_id).expires_at = utcnow() + timedelta(minutes=5)
+            set_app_setting(db, "oidc_login_mode", "oidc")
+            db.commit()
+        assert "Forgot password?" not in anonymous.get(BASE + "/login").text()
+        assert anonymous.post(BASE + "/api/password/recovery/confirm", data={
+            "token": expired_secret, "password": "Other-test-123",
+        }).status == 400
+
         browser.close()
 finally:
     server.terminate()
@@ -520,4 +609,4 @@ finally:
     smtp.shutdown()
     smtp.server_close()
 
-print("Public registration and admin email invitations passed, including one-time setup and SMTP failure fallback.")
+print("Public registration, invitations, and password recovery passed, including SMTP fallback and session revocation.")

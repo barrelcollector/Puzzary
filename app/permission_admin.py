@@ -55,6 +55,9 @@ def permission_user_page(user_id: int, request: Request, db=Depends(get_db)):
         'active_tab': request.query_params.get('tab') if request.query_params.get('tab') in {'profile', 'access', 'security', 'activity'} else 'profile',
         'delete_user_csrf': core().user_delete_csrf_token(request)
         if actor.id != user_id and actor.can('roles.manage') and actor.can('users.disable') else '',
+        'native_recovery_csrf': core().native_auth.csrf_token(request)
+        if actor.id != user_id and actor.can('roles.manage') and actor.can('users.reset')
+        and core().native_auth.auth_factors(db, user_id) else '',
         'activity': account_activity(db, user, viewer=actor) if actor.can('activity.view') else None,
         'oidc_identities': [
             {'identity': identity, 'provider': db.get(OIDCProvider, identity.provider_id)}

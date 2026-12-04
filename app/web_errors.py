@@ -95,6 +95,11 @@ async def handle_http_error(request: Request, exc: StarletteHTTPException):
 
 
 async def handle_validation_error(request: Request, exc: RequestValidationError):
+    path = application_path(request)
+    if path == "/api/password/recovery/confirm" or path.startswith(("/login/webauthn/", "/account/security/webauthn/")):
+        return JSONResponse({"detail": [
+            {"type": entry["type"], "loc": list(entry["loc"]), "msg": entry["msg"]} for entry in exc.errors()
+        ]}, status_code=422, headers={"Cache-Control": "no-store"})
     if not (enhanced_form(request) or browser_navigation(request)):
         return await request_validation_exception_handler(request, exc)
     errors = []

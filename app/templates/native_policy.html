@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Local MFA policy - Puzzary{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <h1>Local MFA policy</h1>
+  <p>This policy applies to local browser sign-in. Your identity provider controls verification for SSO sign-in.</p>
+  <p><a href="/admin/settings">Back to settings</a></p>
+  {% if request.query_params.get("message") %}<p class="notice" role="status">{{ request.query_params.get("message") }}</p>{% endif %}
+  {% if policy.enforce_at %}<p>Enforcement begins at {{ policy.enforce_at[:16] | replace('T', ' ') }} UTC.</p>{% endif %}
+  {% if not recent %}<p><a href="/login?local=1&amp;return_to=/admin/settings/native-auth">Sign in locally to change this policy</a></p>{% endif %}
+  {% if not available %}<p class="notice danger">Set an HTTPS Public Base URL before requiring enrollment.</p>{% endif %}
+  <form method="post" action="/admin/settings/native-auth" data-web-form>
+    <input name="csrf" type="hidden" value="{{ csrf_token }}">
+    <fieldset{% if not recent %} disabled{% endif %}>
+      <legend>Who must enroll</legend>
+      <label for="native-policy-mode">Policy</label>
+      <select name="mode" id="native-policy-mode">
+          <option value="optional"{% if policy.mode == 'optional' %} selected{% endif %}>Optional enrollment</option>
+          <option value="all"{% if policy.mode == 'all' %} selected{% endif %}>All local users</option>
+          <option value="roles"{% if policy.mode == 'roles' %} selected{% endif %}>Selected roles</option>
+      </select>
+      <fieldset>
+        <legend>Roles for selected-role enforcement</legend>
+        {% for role in roles %}<label class="check-row">
+          <input type="checkbox" name="roles" value="{{ role.id }}"{% if role.id in policy.roles %} checked{% endif %}> {{ role.name }}
+        </label>{% endfor %}
+      </fieldset>
+      <label>Enrollment grace period in days <input name="grace_days" type="number" min="0" max="90" required value="{{ policy.grace_days | default(7) }}"></label>
+      <button type="submit">Save MFA policy</button>
+    </fieldset>
+  </form>
+</section>
+{% endblock %}

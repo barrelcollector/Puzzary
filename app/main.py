@@ -31,7 +31,7 @@ from types import SimpleNamespace
 import qrcode
 from qrcode.image.pure import PyPNGImage
 from qrcode.image.svg import SvgPathImage
-from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -62,6 +62,7 @@ from app.models import (
     DictionaryDefinition,
     DictionaryImportSource,
     DictionaryWord,
+    PasswordRecoveryToken,
     Puzzle,
     PuzzleActivityEvent,
     PuzzleAttempt,
@@ -168,6 +169,8 @@ from app.schemas import (
     OIDCProviderWrite,
     PublicRegistrationCreate,
     PublicRegistrationResend,
+    PasswordRecoveryConfirm,
+    PasswordRecoveryRequest,
     UserCreate,
     WordBankEntryWrite,
     WordBankPatch,
@@ -187,6 +190,7 @@ from app.oidc import (
     validate_backchannel_logout,
 )
 from app.social_previews import PREVIEW_HEADERS, SocialPreview, puzzle_artwork, render_card
+from app import native_auth
 from app.version import __version__
 from app.web_errors import (
     WebFormError, enhanced_form, form_redirect, handle_http_error,
@@ -234,7 +238,7 @@ async def redact_legacy_password_setup_query(request: Request, call_next):
     except Exception as error:
         return unexpected_error(request, error)
     finally:
-        if path in {"/password/setup", "/register/verify"} and b"token=" in original_query:
+        if path in {"/password/setup", "/password/recover/reset", "/register/verify"} and b"token=" in original_query:
             request.scope["query_string"] = b"token=REDACTED"
 
 
@@ -280,6 +284,7 @@ from app.groups import router as groups_router
 app.include_router(groups_router)
 from app.permission_admin import router as permission_router
 app.include_router(permission_router)
+app.include_router(native_auth.router)
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
 for plugin in list_puzzle_types():
@@ -291,6 +296,9 @@ DICTIONARY_SYNC_CHECK_SECONDS = 15 * 60
 PASSWORD_SCHEME = "pbkdf2_sha256"
 PASSWORD_ITERATIONS = 390000
 RESET_TOKEN_TTL_HOURS = 24
+PASSWORD_RECOVERY_MINUTES = 30
+PASSWORD_RECOVERY_SENT = "If that email is eligible for password recovery, a reset link will arrive shortly."
+PASSWORD_RECOVERY_INVALID = "This password reset link is invalid or expired. Request a new one."
 PENDING_INVITE_SOURCE = "admin_invite"
 OPEN_NAME_INVITE_SOURCE = "admin_invite_open"
 PENDING_INVITE_SOURCES = (PENDING_INVITE_SOURCE, OPEN_NAME_INVITE_SOURCE)
@@ -4082,6 +4090,120 @@ def validate_registration_input(display_name: str, email: str, password: str) ->
     return clean_name, clean_email
 
 
+def password_recovery_available(db: Session) -> bool:
+    return registration_mail_ready(db) and registration_public_url_safe(db)
+
+
+def password_recovery_eligible(db: Session, user: User | None) -> bool:
+    return bool(
+        user and user.is_active and user.password_hash and user.email and user.email_normalized
+        and user.email_verified_at and (oidc_login_mode(db) != "oidc" or user.is_admin)
+    )
+
+
+def password_recovery_binding(user: User) -> str:
+    return hash_secret(json.dumps([user.email_normalized, user.password_hash, user.session_version]))
+
+
+def password_recovery_matches(db: Session, user: User | None, record: PasswordRecoveryToken | None,
+                              token_hash: str, now: datetime) -> bool:
+    return bool(
+        record and password_recovery_eligible(db, user)
+        and hmac.compare_digest(record.token_hash, token_hash)
+        and as_utc(record.expires_at) > now
+        and hmac.compare_digest(record.account_binding, password_recovery_binding(user))
+    )
+
+
+def deliver_password_recovery(user_id: int, token: str) -> None:
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        record = db.get(PasswordRecoveryToken, user_id)
+        if not password_recovery_available(db) or not password_recovery_matches(db, user, record, hash_secret(token), utcnow()):
+            return
+        try:
+            settings = registration_mail_settings(db, include_password=True)
+            message = EmailMessage()
+            message["Subject"] = f"Reset your {app_setting(db, 'instance_name', 'Puzzary')} password"
+            message["From"] = settings["from_address"]
+            message["To"] = user.email
+            link = f"{app_base_url(db)}/password/recover/reset#token={quote(token)}"
+            message.set_content(
+                f"Open this one-time link to choose a new password:\n\n{link}\n\n"
+                f"The link expires in {PASSWORD_RECOVERY_MINUTES} minutes. "
+                "If you did not request a reset, you can ignore this email.\n"
+            )
+            deliver_registration_message(settings, message)
+        except (OSError, ValueError) as error:
+            logging.getLogger(__name__).warning("Password recovery email failed for user %s (%s)",
+                                               user_id, type(error).__name__)
+
+
+def queue_password_recovery(request: Request, db: Session, tasks: BackgroundTasks, email: str) -> None:
+    if not password_recovery_available(db):
+        return
+    if consume_registration_attempt(request, "password-recovery-ip", "", window=900, maximum=12):
+        return
+    try:
+        address = validate_mailbox(email)
+    except ValueError:
+        return
+    user = db.scalar(select(User).where(User.email_normalized == address).with_for_update())
+    if not password_recovery_eligible(db, user):
+        return
+    now = utcnow()
+    record = db.get(PasswordRecoveryToken, user.id)
+    if record is not None and as_utc(record.issued_at) > now - timedelta(minutes=1):
+        return
+    token = secrets.token_urlsafe(32)
+    if record is None:
+        record = PasswordRecoveryToken(user_id=user.id)
+        db.add(record)
+    record.token_hash = hash_secret(token)
+    record.account_binding = password_recovery_binding(user)
+    record.issued_at = now
+    record.expires_at = now + timedelta(minutes=PASSWORD_RECOVERY_MINUTES)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return
+    tasks.add_task(deliver_password_recovery, user.id, token)
+
+
+def complete_password_recovery(request: Request, db: Session, token: str, password: str) -> None:
+    invalid = WebFormError(PASSWORD_RECOVERY_INVALID, status_code=400)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        raise invalid
+    if consume_registration_attempt(request, "password-recovery-confirm", "", window=60, maximum=20):
+        raise WebFormError("Too many attempts. Wait a moment and try again.", status_code=429)
+    token_hash = hash_secret(token)
+    user = db.scalar(select(User).join(PasswordRecoveryToken, PasswordRecoveryToken.user_id == User.id)
+                     .where(PasswordRecoveryToken.token_hash == token_hash).with_for_update(of=User))
+    if user is None:
+        raise invalid
+    record = db.get(PasswordRecoveryToken, user.id, populate_existing=True)
+    if not password_recovery_matches(db, user, record, token_hash, utcnow()):
+        raise invalid
+    try:
+        validate_registration_password(password)
+    except ValueError as error:
+        raise WebFormError(str(error), field="password") from error
+    consumed = db.execute(delete(PasswordRecoveryToken).where(
+        PasswordRecoveryToken.user_id == user.id, PasswordRecoveryToken.token_hash == token_hash,
+    ))
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise invalid
+    user.password_hash = hash_password(password)
+    user.must_change_password = False
+    user.reset_token_hash = None
+    user.reset_token_expires_at = None
+    user.session_version = (user.session_version or 1) + 1
+    audit(db, user, "user", user.id, "password.recovered", {}, {})
+    db.commit()
+
+
 def issue_registration_verification(db: Session, user: User) -> str:
     token = secrets.token_urlsafe(32)
     user.email_verification_token_hash = hash_secret(token)
@@ -4603,7 +4725,7 @@ def current_user(request: Request, db: Session) -> User | None:
     if user is None or not user.is_active:
         request.session.clear()
         return None
-    if int(request.session.get("session_version", 0)) != int(user.session_version or 1):
+    if int(request.session.get("session_version", 0)) != int(user.session_version or 1) or not native_auth.session_allowed(request, db, user):
         request.session.clear()
         return None
     return user
@@ -5401,6 +5523,7 @@ def oidc_callback(
     request.session["user_id"] = user.id
     request.session["session_version"] = user.session_version or 1
     request.session["auth_method"] = "oidc"
+    request.session["native_auth_at"] = int(time.time())
     request.session["oidc_provider_id"] = provider.id
     return RedirectResponse(url=safe_return_to(attempt.return_to), status_code=303)
 
@@ -5423,6 +5546,9 @@ def login_page(request: Request, db: Session = Depends(get_db)):
             "show_local_login": mode != "oidc" or request.query_params.get("local") == "1",
             "bootstrap_admin_pending": bootstrap_admin_pending(db),
             "public_registration_available": public_registration_available(db),
+            "password_recovery_available": password_recovery_available(db),
+            "native_passkeys_available": bool(native_auth.origin_for(db)),
+            "native_csrf": native_auth.csrf_token(request),
         },
     )
 
@@ -5519,7 +5645,7 @@ def registration_invite_details(
     return JSONResponse({
         "name_locked": name_locked,
         "display_name": user.display_name if name_locked else "",
-        "email_required": bool(user.email_normalized),
+        "email": user.email or "",
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -5529,7 +5655,6 @@ def registration_invite_submit(
     csrf_token: str = Form(""),
     invite_token: str = Form(""),
     display_name: str = Form(""),
-    email: str = Form(""),
     password: str = Form(""),
     confirm_password: str = Form(""),
     db: Session = Depends(get_db),
@@ -5543,8 +5668,8 @@ def registration_invite_submit(
                 request, db, invitation=True, verification_required=False,
                 invite_token=invite_token if retry else "", hide_invite_form=not retry,
                 invite_name_locked=bool(user and user.registration_source == PENDING_INVITE_SOURCE),
-                invite_email_required=bool(user and user.email_normalized),
-                display_name=display_name if retry else "", email=email if retry else "", error=message,
+                display_name=display_name if retry else "",
+                email=(user.email or "") if retry and user else "", error=message,
             ), status_code=status,
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", **(headers or {})},
         )
@@ -5570,8 +5695,6 @@ def registration_invite_submit(
         validate_registration_password(password)
     except ValueError as error:
         return invite_error(str(error))
-    if user.email_normalized and normalized_email(email) != user.email_normalized:
-        return invite_error("Enter the email address that received this invitation.")
     try:
         marked_used = db.execute(
             update(User).where(
@@ -5663,7 +5786,8 @@ def registration_verify(request: Request, token: str = "", db: Session = Depends
     user.session_version = max(1, user.session_version or 1)
     audit(db, user, "user", user.id, "registration.verified", {}, {})
     db.commit()
-    if oidc_login_mode(db) != "oidc":
+    signed_in = oidc_login_mode(db) != "oidc" and not native_auth.needs_native_proof(db, user)
+    if signed_in:
         request.session.clear()
         request.session["user_id"] = user.id
         request.session["session_version"] = user.session_version
@@ -5673,7 +5797,7 @@ def registration_verify(request: Request, token: str = "", db: Session = Depends
         "registration_verified.html",
         {
             "request": request,
-            "current_user": user if oidc_login_mode(db) != "oidc" else None,
+            "current_user": user if signed_in else None,
             "verified": True,
             "local_login_available": oidc_login_mode(db) != "oidc",
         },
@@ -5721,6 +5845,8 @@ def login(
     if login_limited(request, username):
         return RedirectResponse(url=f"/login?error=Too%20many%20attempts.%20Try%20again%20soon.{login_error_suffix}", status_code=303)
     user = find_login_user(db, username)
+    if user is not None:
+        user = native_auth.locked_user(db, user.id)
     if user is None or not user.is_active or not verify_password(password, user.password_hash):
         record_login_failure(request, username)
         return RedirectResponse(url=f"/login?error=Invalid%20username%20or%20password.{login_error_suffix}", status_code=303)
@@ -5728,23 +5854,78 @@ def login(
         record_login_failure(request, username)
         return RedirectResponse(url=f"/login?error=Local%20login%20is%20reserved%20for%20administrator%20recovery.{login_error_suffix}", status_code=303)
 
-    request.session.clear()
-    request.session["user_id"] = user.id
-    request.session["session_version"] = user.session_version or 1
-    user.last_login_at = utcnow()
-    db.commit()
     clear_login_failures(request, username)
-    if user.must_change_password:
-        return RedirectResponse(url="/account/password?message=Please%20set%20a%20new%20password.", status_code=303)
-    if user.is_admin and setup_pending(db):
-        return RedirectResponse(url="/setup", status_code=303)
-    return RedirectResponse(url=safe_target, status_code=303)
+    return RedirectResponse(native_auth.begin_password_login(request, db, user, safe_target), status_code=303)
 
 
 @app.post("/logout")
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse(url="/login", status_code=303)
+
+
+def recovery_page(request: Request, *, status: int = 200, **context):
+    return templates.TemplateResponse(request, "password_recovery.html", {
+        "csrf_token": registration_csrf_token(request),
+        "hide_app_chrome": True,
+        **context,
+    }, status_code=status, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/password/recover", response_class=HTMLResponse)
+def password_recovery_page(request: Request, db: Session = Depends(get_db)):
+    if not password_recovery_available(db):
+        raise HTTPException(404, "Password recovery is unavailable.")
+    return recovery_page(request)
+
+
+@app.post("/password/recover", response_class=HTMLResponse)
+def password_recovery_submit(
+    request: Request, tasks: BackgroundTasks, email: str = Form(""), csrf_token: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    require_registration_csrf(request, csrf_token)
+    queue_password_recovery(request, db, tasks, email)
+    return recovery_page(request, status=202, message=PASSWORD_RECOVERY_SENT)
+
+
+@app.get("/password/recover/reset", response_class=HTMLResponse)
+def password_recovery_reset_page(request: Request):
+    return recovery_page(request, reset=True, awaiting_token=True)
+
+
+@app.post("/password/recover/reset", response_class=HTMLResponse)
+def password_recovery_reset_submit(
+    request: Request, token: str = Form(""), csrf_token: str = Form(""),
+    password: str = Form(""), confirm_password: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    require_registration_csrf(request, csrf_token)
+    if password != confirm_password and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return recovery_page(request, reset=True, token=token, error="Passwords do not match.", status=422)
+    try:
+        complete_password_recovery(request, db, token, password)
+    except WebFormError as error:
+        return recovery_page(request, reset=True, token=token if error.status_code != 400 else "",
+                             error=error.detail, status=error.status_code)
+    query = {"message": "Password reset. Sign in with your new password."}
+    if oidc_login_mode(db) == "oidc":
+        query["local"] = "1"
+    return RedirectResponse("/login?" + urlencode(query), status_code=303, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/password/recovery", status_code=202)
+def api_password_recovery_request(payload: PasswordRecoveryRequest, request: Request, tasks: BackgroundTasks,
+                                  db: Session = Depends(get_db)):
+    queue_password_recovery(request, db, tasks, payload.email)
+    return {"message": PASSWORD_RECOVERY_SENT}
+
+
+@app.post("/api/password/recovery/confirm", status_code=204)
+def api_password_recovery_confirm(payload: PasswordRecoveryConfirm, request: Request,
+                                  db: Session = Depends(get_db)):
+    complete_password_recovery(request, db, payload.token.get_secret_value(), payload.password.get_secret_value())
+    return Response(status_code=204)
 
 
 @app.get("/password/setup", response_class=HTMLResponse)
@@ -5826,7 +6007,6 @@ def password_setup(
             reset_token_expires_at=None,
             is_active=True,
             session_version=next_session_version,
-            last_login_at=utcnow(),
         )
     )
     if changed.rowcount != 1:
@@ -5837,9 +6017,7 @@ def password_setup(
     user = db.get(User, user.id)
     if user.is_admin:
         clear_bootstrap_setup_link()
-    request.session["user_id"] = user.id
-    request.session["session_version"] = user.session_version
-    return RedirectResponse(url="/setup" if user.is_admin and setup_pending(db) else "/library", status_code=303)
+    return RedirectResponse(native_auth.begin_password_login(request, db, user, "/library"), status_code=303)
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -6052,6 +6230,11 @@ def account_password_page(request: Request, db: Session = Depends(get_db)):
             "appearance_options": appearance_options(db),
             "appearance_preference": user.appearance_theme or "server",
             "appearance_default": appearance_default_slug(db),
+            "native_enrollment_grace": (
+                request.session.get("auth_method") == "local"
+                and native_auth.policy_applies(db, user, after_grace=False)
+                and not request.session.get("native_verified")
+            ),
             "oidc_identities": [
                 {
                     "identity": identity,
@@ -6088,6 +6271,12 @@ def account_password_update(
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
+    if user.password_hash and native_auth.needs_native_proof(db, user) and not native_auth.recent_auth(request):
+        return RedirectResponse("/account/password?error=Sign%20in%20locally%20again%20before%20changing%20your%20password.",
+                                status_code=303)
+    if not user.password_hash and not native_auth.recent_auth(request, request.session.get("auth_method", "local")):
+        return RedirectResponse("/account/password?error=Sign%20in%20again%20before%20setting%20a%20password.",
+                                status_code=303)
     if user.password_hash and not verify_password(current_password, user.password_hash):
         return RedirectResponse(url="/account/password?error=Current%20password%20is%20not%20correct.", status_code=303)
     if password != confirm_password:
@@ -8108,6 +8297,8 @@ def delete_user_account(db: Session, actor: User, user_id: int) -> None:
     user.api_token_prefix = ""
     user.api_token_last_used_at = None
     user.session_version = (user.session_version or 1) + 1
+    db.execute(delete(PasswordRecoveryToken).where(PasswordRecoveryToken.user_id == user.id))
+    native_auth.clear_credentials(db, user, include_profile=True)
     user.feed_tokens.clear()
     user.push_subscriptions.clear()
     user.notification_preference = None
