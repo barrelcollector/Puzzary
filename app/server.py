@@ -15,7 +15,7 @@ class FeedTokenLogFilter(logging.Filter):
 
     pattern = re.compile(r"(/feeds/)[A-Za-z0-9_-]{32,128}(\.(?:atom|rss)(?:\?[^ ]*)?)")
     query_token_pattern = re.compile(
-        r"(/(?:register/verify|password/setup)\?[^ ]*?\btoken=)[^& ]+",
+        r"(/(?:register/verify|password/setup|password/recover/reset)\?[^ ]*?\btoken=)[^& ]+",
         re.IGNORECASE,
     )
 

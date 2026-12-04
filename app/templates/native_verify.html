@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Verify sign-in - Puzzary{% endblock %}
+{% macro key_control() %}
+  <p class="notice danger" role="alert" data-native-error hidden></p>
+  <button type="button" class="ghost-button" data-native-webauthn="second-factor" data-csrf="{{ csrf_token }}">Use a security key or passkey</button>
+{% endmacro %}
+{% block content %}
+<section class="login-wrap">
+  <div class="panel login-panel">
+    <h1>Verify sign-in</h1>
+    {% if security_key and key_first %}{{ key_control() }}{% endif %}
+    <form method="post" action="/login/verify" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <label>Authenticator or recovery code
+        <input name="code" required autocomplete="one-time-code" maxlength="64" spellcheck="false">
+      </label>
+      <button type="submit">Verify</button>
+    </form>
+    {% if security_key %}
+      {% if not key_first %}{{ key_control() }}{% endif %}
+      <script src="/static/native-auth.js?v=1" defer></script>
+    {% endif %}
+    <p><a href="/login">Start again</a></p>
+  </div>
+</section>
+{% endblock %}

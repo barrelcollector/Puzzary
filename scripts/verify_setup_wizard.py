@@ -35,7 +35,7 @@ os.environ.update({
     "PUZZARY_PORT": str(PORT),
 })
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -279,8 +279,9 @@ try:
         mobile.locator('[name="username"]').fill("admin")
         mobile.locator('[name="password"]').fill("Wizard-admin-2026!")
         mobile.get_by_role("button", name="Log in").click()
+        mobile.wait_for_url("**/library")
         mobile.goto(BASE + "/admin/setup?step=welcome")
-        assert mobile.get_by_role("heading", name="Review instance configuration").is_visible()
+        expect(mobile.get_by_role("heading", name="Review instance configuration")).to_be_visible()
         assert mobile.locator(".setup-progress").is_visible()
         assert mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         browser.close()

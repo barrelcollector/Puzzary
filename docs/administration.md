@@ -18,6 +18,32 @@ registration](public-registration.md) under **Admin > Settings**. Do not remove
 the last active account with the permissions needed to administer users, roles,
 and server settings.
 
+In **Add User**, enter a username and password to create the account immediately.
+Leave the password blank to create a one-time setup link. After creating it,
+choose **Copy link** or **Share via email**. An email address is required only
+for email delivery. If you entered a username, the recipient keeps it. If you
+left it blank, the recipient chooses their own. An email address you set is shown
+as read-only during setup and stays on the account. Setup links expire after 24
+hours and work with public self-registration off.
+
+API clients can set `email` and `email_invite` on `POST /api/users` to have
+Puzzary send the link and check `invite_email_sent` in the response.
+
+To delete an account, open it under **Admin > Users**, expand **Delete user**,
+and confirm. This clears the user's login credentials, email, and account
+access, and retains authored puzzles and activity under a deleted-user label.
+Use **Enabled** in the profile for a reversible suspension. Deletion requires
+both user-disable and role-management permissions and cannot delete the signed-in
+account or the last active administrator. Authorized API clients can use
+`DELETE /api/users/{id}`.
+
+When SMTP and the Public Base URL are configured, **Forgot password?** appears
+on the local sign-in form. Active accounts with a local password and a
+verified email address can request a 30-minute, single-use reset link.
+Public registration can remain off. Resetting a password ends the user's
+existing browser sessions. Users who sign in through an external identity
+provider recover their account there.
+
 Roles provide reusable permission sets. Per-account allows and denies refine
 those sets, with an explicit deny taking precedence. Review the effective
 permission preview before saving elevated access.
@@ -25,6 +51,48 @@ permission preview before saving elevated access.
 Built-in accounts are the default. Deployments with an existing identity
 provider can optionally configure [OpenID Connect](oidc-sso.md) while retaining
 a local administrator recovery path.
+
+### Passkeys and multi-factor authentication
+
+Open **Account > Sign-in security** shortly after signing in locally. Add a
+passkey for passwordless sign-in, a physical security key for verification
+after a password, or a TOTP authenticator app. A compatible FIDO2 hardware key
+can also be enrolled as a passwordless passkey if it supports discoverable
+credentials and user verification such as a PIN. For a TOTP app, scan the QR
+code or use the manual setup key, then enter a code to confirm enrollment.
+
+You can register multiple authenticators and choose which verification method
+appears first after entering a password. Once you enroll, password sign-in
+requires an additional factor for your account. Generate recovery codes and
+save them securely when displayed. Each works once with your password, and
+generating a new set invalidates the previous set. A password reset by email
+preserves your enrolled authenticators and still requires MFA at sign-in.
+
+In **Admin > Settings > Local MFA policy**, set enrollment to optional,
+required for all local accounts, or required for selected roles. Role selection
+includes roles inherited through access groups. The grace period gives users
+time to enroll before they must do so to finish signing in. An enrolled user
+subject to the policy must add a replacement before removing their last
+authenticator. The identity provider manages MFA for SSO sessions. Authorized
+API tokens continue to work under their assigned permissions.
+
+If a user loses their authenticators and recovery codes, an administrator with
+user reset and role-management permissions can open that user's **Security**
+tab and require new authenticator setup after a recent local sign-in. This
+action is audited, revokes browser sessions, and clears the old authenticators
+and codes. Confirm the user's identity before initiating recovery. The user
+must prove control of their local password and register an authenticator before
+regaining access.
+
+Set **Public Base URL** to the HTTPS origin users open in their browsers. With
+a reverse proxy, use the browser-facing HTTPS address even if it forwards to
+Puzzary over HTTP on a private network. A LAN-only install can use a local DNS
+hostname and an HTTPS certificate trusted by its clients. HTTP on
+`localhost` is supported for development. A hostname change requires
+re-enrolling WebAuthn credentials for the new hostname. Keep a TOTP
+authenticator or recovery codes available for the move. Keep the instance's
+session secret with its protected backups so Puzzary can decrypt stored TOTP
+secrets after a restore.
 
 ## Puzzle modules
 

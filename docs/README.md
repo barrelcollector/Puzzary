@@ -31,6 +31,7 @@ features, automation, and extension development.
 - [Appearance themes](appearance-themes.md)
 - [Browser notifications](browser-notifications.md)
 - [Private RSS and Atom feeds](rss-atom-feeds.md)
+- [Public sharing previews](social-sharing.md)
 - [Word-bank import and export](word-bank-imports.md)
 
 ## Installable web app and offline play

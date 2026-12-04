@@ -10,6 +10,9 @@
   <div class="puzzle-head-actions">
     {% if not current_user.is_guest %}
     <a class="ghost-link" href="{{ return_to | default('/library') }}">Back to Library</a>
+    {% if public_share_url %}
+      <a class="ghost-link" href="{{ public_share_url }}">Share preview</a>
+    {% endif %}
     {% if puzzle_type_definition and puzzle_type_definition.supports_print and not puzzle_type_definition.digital_only %}
       <a class="button-link" data-puzzle-print-link href="/puzzles/{{ puzzle.id }}/print{% if group_id %}?group={{ group_id | urlencode }}{% endif %}">Print</a>
     {% endif %}

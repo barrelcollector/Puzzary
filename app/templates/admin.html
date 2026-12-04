@@ -212,6 +212,11 @@
           <form method="post" action="/admin/series/{{ selected_series.id }}">
             <label>Title <input name="title" maxlength="160" value="{{ selected_series.title }}" required></label>
             <label>Description <textarea name="description" rows="3" maxlength="2000">{{ selected_series.description }}</textarea></label>
+            {% if can_owned(current_user,'puzzles','publish',selected_series.created_by_id) %}
+              {% with share_item=selected_series, share_help='Anyone with the preview link can see this series’ title and description.' %}
+                {% include "share_preview_field.html" %}
+              {% endwith %}
+            {% endif %}
             <label class="check"><input type="checkbox" name="require_previous" value="true" {% if selected_series.require_previous %}checked{% endif %}> Require prior completion</label>
             <label>Group Solve progression
               <select name="group_progression">
@@ -221,6 +226,9 @@
             </label>
             <button type="submit">Save series</button>
           </form>
+          {% if selected_series.public_share_preview and not selected_series.archived_at %}
+            <a href="{{ request.scope.get('root_path', '').rstrip('/') }}/series/{{ selected_series.id }}/share">Open public preview</a>
+          {% endif %}
           <form method="post" action="/admin/series/{{ selected_series.id }}/archive" class="inline-form">
             {% if selected_series.archived_at %}<input type="hidden" name="restore" value="true"><button type="submit">Restore series</button>
             {% else %}<button type="submit" class="danger-button">Archive series</button>{% endif %}
@@ -300,17 +308,17 @@
           <label>Source URL <input name="source_url" type="url" placeholder="https://puzzary.example.com/api/puzzles/export"></label>
           <label>Source API token <input name="source_api_token" type="password" autocomplete="off" placeholder="Only needed for private Puzzary sources"></label>
           <label>Upload file <input name="upload" type="file" accept=".json,.puzzary,application/json"></label>
-          <label>Pasted JSON <textarea name="source_text" rows="6" placeholder='{"schema":"puzzary.puzzle.item.v1", ...}'></textarea></label>
+          <label>Pasted JSON <textarea name="source_text" rows="6" placeholder='{"schema":"puzzary.puzzle.item.v1", ...}'>{{ import_source_text | default('') }}</textarea></label>
           <label>Duplicate policy
             <select name="duplicate_policy">
-              <option value="skip" selected>Skip matching origin</option>
-              <option value="copy">Import as copy</option>
+              <option value="skip"{% if import_duplicate_policy != 'copy' %} selected{% endif %}>Skip matching origin</option>
+              <option value="copy"{% if import_duplicate_policy == 'copy' %} selected{% endif %}>Import as copy</option>
             </select>
           </label>
           <label>Import mode
             <select name="dry_run">
-              <option value="true" selected>Preview only</option>
-              <option value="false">Apply import</option>
+              <option value="true"{% if import_dry_run is not sameas false %} selected{% endif %}>Preview only</option>
+              <option value="false"{% if import_dry_run is sameas false %} selected{% endif %}>Apply import</option>
             </select>
           </label>
           <button type="submit">Run Import</button>
@@ -320,7 +328,7 @@
             <h2>Puzzle Import Summary</h2>
             {% if puzzle_import_result.errors %}
               {% for error in puzzle_import_result.errors %}
-                <p class="danger-text">{{ error }}</p>
+                <p class="danger-text" role="alert">{{ error }}</p>
               {% endfor %}
             {% else %}
               <div class="metric-grid">
@@ -394,6 +402,11 @@
                 </select>
                 <small class="muted">Unlisted puzzles stay out of search, latest, publishing, and the public Group Solve lobby.</small>
               </label>
+              {% if can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
+                {% with share_item=puzzle, share_help='Anyone with the preview link can see the published puzzle’s title, type, and thumbnail.' %}
+                  {% include "share_preview_field.html" %}
+                {% endwith %}
+              {% endif %}
               <label>
                 Offline play
                 <select name="offline_allowed">
@@ -510,7 +523,7 @@
       <form
         class="panel narrow-panel"
         method="post"
-        action="{% if is_edit %}/admin/puzzles/{{ selected_puzzle.id }}/edit{% else %}/admin/puzzles/manual{% endif %}"
+        action="{% if is_edit %}/admin/puzzles/{{ selected_puzzle.id }}/edit{% else %}/admin/puzzles/manual{% endif %}" data-web-form
         data-manual-form
         {% if not is_edit %}data-creation-form{% endif %}
       >
@@ -617,7 +630,7 @@
         {% if current_user.can('puzzles.create') %}<a class="ghost-button" href="/admin/generate?mode=manual{% if requested_puzzle_type %}&amp;puzzle_type={{ requested_puzzle_type | urlencode }}{% endif %}" data-creation-mode-link data-creation-mode="manual">Advanced / Manual</a>{% endif %}
       </nav>
       <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
-      <form class="panel narrow-panel generation-form generation-wizard" method="post" action="/admin/generate" data-generation-form data-generation-wizard data-creation-form data-manual-mode-url="/admin/generate?mode=manual">
+      <form class="panel narrow-panel generation-form generation-wizard" method="post" action="/admin/generate" data-generation-form data-generation-wizard data-creation-form data-manual-mode-url="/admin/generate?mode=manual" data-web-form>
         <div class="wizard-steps" aria-label="Generate puzzle steps">
           <span class="active" data-step-indicator="0">Type</span>
           <span data-step-indicator="1">Source</span>
@@ -1632,6 +1645,7 @@
       <section class="puzzle-head">
         <div>
           <h1>Settings</h1>
+          {% if current_user.can('settings.manage') %}<a class="ghost-link" href="/admin/settings/native-auth">Local MFA policy</a>{% endif %}
           <p class="muted">Configure public links used by QR codes, print previews, setup links, and API responses.</p>
         </div>
         {% if current_user.can('settings.manage') %}<a class="button-link ghost-button" href="/admin/setup">Configuration checklist</a>{% endif %}
@@ -1644,7 +1658,7 @@
       <p class="notice danger" role="alert">{{ warning }}</p>
       {% endfor %}
 
-      <form class="panel narrow-panel" method="post" action="/admin/settings">
+      <form class="panel narrow-panel" method="post" action="/admin/settings" data-web-form>
         <h2>Public Base URL</h2>
         <p class="muted">Use the Cloudflare Tunnel URL here so printed QR codes open the public Puzzary address instead of the local LAN address.</p>
         <label>

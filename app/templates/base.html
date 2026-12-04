@@ -10,6 +10,7 @@
   <meta name="theme-color" content="{{ appearance.tokens.bg if appearance.tokens else '#0d3b36' }}">
   {% endif %}
   <title>{% block title %}{{ instance_name }}{% endblock %}</title>
+  {% include "social_metadata.html" %}
   <link rel="icon" href="/static/brand/favicon.ico?v=1" sizes="any">
   <link rel="icon" href="/static/brand/puzzary-mark.svg?v=1" type="image/svg+xml">
   <link rel="icon" href="/static/brand/puzzary-32.png?v=1" type="image/png" sizes="32x32">
@@ -61,5 +62,6 @@
   {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script><script src="/static/pwa.js?v=2" defer></script>{% endif %}
   {% if current_user and not current_user.is_guest and not hide_app_chrome and not print_pdf_css %}<script src="/static/notifications.js?v=2" defer></script>{% endif %}
   {% block scripts %}{% endblock %}
+  {% if not print_pdf_css %}<script src="/static/web-forms.js?v=1" defer></script>{% endif %}
 </body>
 </html>

@@ -49,7 +49,7 @@ from playwright.sync_api import sync_playwright
 from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
-from app.main import hash_password, hash_secret
+from app.main import hash_password, hash_secret, set_app_setting
 from app.models import OIDCAccessDecision, OIDCIdentity, OIDCLifecycleEvent, OIDCProvider, PermissionRole, User
 from app.permissions import effective_permissions, initialize_permissions
 
@@ -580,6 +580,9 @@ try:
             "groups": ["puzzary-users"], "roles": [],
         })
         start_barrier = threading.Barrier(2)
+        with SessionLocal() as db:
+            set_app_setting(db, "native_auth_policy", json.dumps({"mode": "all"}))
+            db.commit()
 
         def concurrent_jit_login() -> str:
             opener = build_opener(HTTPCookieProcessor(CookieJar()))
@@ -596,6 +599,8 @@ try:
             )))
             assert len(concurrent_identities) == 1
             assert db.get(User, concurrent_identities[0].user_id).display_name == "Concurrent JIT User"
+            set_app_setting(db, "native_auth_policy", json.dumps({"mode": "optional"}))
+            db.commit()
 
         oidc_only = anonymous.put(
             PUZZARY_BASE + "/api/admin/oidc/settings",

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 
 class UserCreate(BaseModel):
-    display_name: str = Field(..., min_length=1, max_length=80)
+    display_name: str = Field("", max_length=80)
+    email: str = Field("", max_length=255)
+    password: str = ""
+    email_invite: bool = False
 
 
 class PublicRegistrationCreate(BaseModel):
@@ -17,6 +20,15 @@ class PublicRegistrationCreate(BaseModel):
 
 class PublicRegistrationResend(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
+
+
+class PasswordRecoveryRequest(BaseModel):
+    email: str = Field(..., max_length=255)
+
+
+class PasswordRecoveryConfirm(BaseModel):
+    token: SecretStr
+    password: SecretStr
 
 
 class PluginInstallRequest(BaseModel):

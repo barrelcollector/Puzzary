@@ -1,5 +1,9 @@
 (() => {
   const dialog = document.querySelector('[data-user-dialog]');
+  if (dialog?.open) {
+    dialog.close();
+    dialog.showModal();
+  }
   document.querySelector('[data-create-user]')?.addEventListener('click', () => dialog.showModal());
   document.querySelector('[data-close-user]')?.addEventListener('click', () => dialog.close());
   const search = document.querySelector('[data-user-search]');

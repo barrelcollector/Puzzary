@@ -222,12 +222,18 @@ def authorize_request(request, db, user, administrative=False):
         require(user, 'library.view'); return
     if path == '/api/print/manifest':
         require(user, 'library.view'); require(user, 'puzzles.print'); return
-    if path.startswith('/admin/roles') or path.endswith('/permissions') or path.endswith('/permissions/reset'):
+    if path.startswith('/admin/roles') or (
+        not path.startswith('/admin/users/') and path.endswith(('/permissions', '/permissions/reset'))
+    ):
         require(user,'roles.manage'); return
     if path.startswith('/admin/audit'):
         require(user,'audit.view'); return
-    if path.startswith('/admin/users') or path in ['/api/users','/web/users']:
+    if path.startswith('/admin/users') or path in ['/api/users','/web/users'] or name == 'api_delete_user':
         permission = {'admin_create_user':'users.create','create_user':'users.create',
+                      'admin_email_user_invitation':'users.create',
+                      'admin_native_recovery':'users.reset',
+                      'save_user_permissions':'roles.manage',
+                      'admin_delete_user':'users.disable','api_delete_user':'users.disable',
                       'admin_update_user':'users.edit','admin_reset_user_password':'users.reset',
                       'admin_revoke_user_sessions':'users.sessions','admin_issue_user_api_token':'users.tokens'}
         if name == 'admin_update_user' and user.can('users.disable'):
@@ -235,6 +241,8 @@ def authorize_request(request, db, user, administrative=False):
         else:
             require(user,permission.get(name,'users.view'))
         target = db.get(User,request.path_params.get('user_id')) if request.path_params.get('user_id') else None
+        if target and target.is_deleted:
+            raise HTTPException(404,'User not found')
         if target and target.id != user.id and target.can('roles.manage') and method != 'GET':
             require(user,'roles.manage')
         return
@@ -285,7 +293,7 @@ def authorize_request(request, db, user, administrative=False):
         if issue: require_owned(user,'issues',action,issue.created_by_id)
         else: require(user,'issues.edit.own')
         return
-    if path.startswith('/admin/series'):
+    if path.startswith('/admin/series') or name == 'api_set_public_share_preview':
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return

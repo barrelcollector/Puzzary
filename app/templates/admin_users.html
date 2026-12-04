@@ -4,22 +4,61 @@
 </div>
       {% if request.query_params.get("error") %}<p class="notice danger">{{ request.query_params.get("error") }}</p>{% endif %}
       {% if request.query_params.get("message") %}<p class="notice">{{ request.query_params.get("message") }}</p>{% endif %}
-        <section id="password-setup-delivery" class="panel" hidden>
-          <h2>Password setup link</h2>
+        <section id="password-setup-delivery" class="panel" data-invite-base-url="{{ user_invite_base_url }}" hidden>
+          <h2 data-setup-heading>Password setup link</h2>
           <p class="muted">Give this one-time link to <span data-setup-user></span>. It expires in 24 hours.</p>
-          <input data-setup-link readonly value="">
+          <label>Setup link <input data-setup-link readonly value=""></label>
+          <button type="button" data-copy-setup-link>Copy link</button>
+          <span role="status" data-copy-setup-status></span>
+          {% if user_invite_email_available %}
+          <details data-email-setup hidden>
+            <summary>Share via email</summary>
+            <form method="post" data-web-form>
+              <input type="hidden" name="invite_token">
+              <label>Recipient email <input name="email" type="email" required maxlength="255"></label>
+              <button type="submit">Send invitation</button>
+            </form>
+          </details>
+          {% endif %}
         </section>
         <script>
-        (() => {
+        window.addEventListener("DOMContentLoaded", () => {
           const params = new URLSearchParams(window.location.hash.slice(1));
           const token = params.get("setup_token") || "";
           if (!token) return;
           const panel = document.getElementById("password-setup-delivery");
+          const invite = params.get("setup_invite") === "1";
+          const path = invite ? "/register/invite" : "/password/setup";
+          const base = invite ? panel.dataset.inviteBaseUrl : window.location.origin;
+          if (invite) panel.querySelector("[data-setup-heading]").textContent = "Registration invitation link";
           panel.querySelector("[data-setup-user]").textContent = params.get("setup_user") || "this user";
-          panel.querySelector("[data-setup-link]").value = `${window.location.origin}/password/setup#token=${encodeURIComponent(token)}`;
+          const input = panel.querySelector("[data-setup-link]");
+          input.value = `${base}${path}#token=${encodeURIComponent(token)}`;
+          panel.querySelector("[data-copy-setup-link]").addEventListener("click", async () => {
+            const status = panel.querySelector("[data-copy-setup-status]");
+            try {
+              await navigator.clipboard.writeText(input.value);
+              status.textContent = "Link copied.";
+            } catch {
+              input.focus();
+              input.select();
+              status.textContent = "Link selected. Use your device’s Copy command.";
+            }
+          });
+          const userId = params.get("user_id") || "";
+          const mail = panel.querySelector("[data-email-setup]");
+          if (invite && mail && /^\d+$/.test(userId)) {
+            const form = mail.querySelector("form");
+            form.action = `/admin/users/${userId}/email-invitation`;
+            form.elements.invite_token.value = token;
+            const email = document.querySelector(`[data-user-id="${userId}"]`)?.dataset.inviteEmail || "";
+            form.elements.email.value = email;
+            form.elements.email.readOnly = Boolean(email);
+            mail.hidden = false;
+          }
           panel.hidden = false;
           history.replaceState(null, "", window.location.pathname + window.location.search);
-        })();
+        });
         </script>
       {% if request.query_params.get("api_token") %}
         <section class="panel">
@@ -37,18 +76,20 @@
 </div>
 <div class="users-grid">
 {% for managed_user in admin_users %}
-<article class="user-card" data-user-card data-name="{{ (managed_user.display_name ~ ' ' ~ (managed_user.email or ''))|lower }}" data-status="{{ 'enabled' if managed_user.is_active else 'disabled' }}">
-  <a class="user-avatar user-color-{{ managed_user.id % 4 }}" href="/admin/users/{{ managed_user.id }}" aria-label="Edit {{ managed_user.display_name }}">
-    <span>{{ managed_user.display_name[:2]|upper }}</span>
+{% set pending_invite = managed_user.registration_source in ('admin_invite', 'admin_invite_open') %}
+{% set user_name = 'Unnamed invitation' if managed_user.registration_source == 'admin_invite_open' else managed_user.display_name %}
+<article class="user-card" data-user-card data-user-id="{{ managed_user.id }}"{% if pending_invite and managed_user.email %} data-invite-email="{{ managed_user.email }}"{% endif %} data-name="{{ (user_name ~ ' ' ~ (managed_user.email or ''))|lower }}" data-status="{{ 'enabled' if managed_user.is_active else 'disabled' }}">
+  <a class="user-avatar user-color-{{ managed_user.id % 4 }}" href="/admin/users/{{ managed_user.id }}" aria-label="Edit {{ user_name }}">
+    <span>{{ user_name[:2]|upper }}</span>
   </a>
   <div class="user-card-info">
-    <a class="user-name" href="/admin/users/{{ managed_user.id }}">{{ managed_user.display_name }}</a>
-    <small>{{ 'Enabled' if managed_user.is_active else 'Disabled' }}</small>
+    <a class="user-name" href="/admin/users/{{ managed_user.id }}">{{ user_name }}</a>
+    <small>{{ 'Invitation pending' if pending_invite else 'Enabled' if managed_user.is_active else 'Disabled' }}</small>
     <small>{% for role in managed_user.roles %}{{ role.name }}{% if not loop.last %}, {% endif %}{% else %}No roles{% endfor %}</small>
     <small>Last login: {% if managed_user.last_login_at %}<time datetime="{{ managed_user.last_login_at.isoformat() }}">{{ managed_user.last_login_at.strftime('%b %d, %Y') }}</time>{% else %}Never{% endif %}</small>
-    {% if managed_user.must_change_password %}<small class="user-setup">Password setup needed</small>{% endif %}
+    {% if managed_user.must_change_password and not pending_invite %}<small class="user-setup">Password setup needed</small>{% endif %}
     <details class="user-menu">
-      <summary title="Account actions" aria-label="Actions for {{ managed_user.display_name }}"><img src="/static/icons/ellipsis-vertical.svg" alt=""></summary>
+      <summary title="Account actions" aria-label="Actions for {{ user_name }}"><img src="/static/icons/ellipsis-vertical.svg" alt=""></summary>
       <div><a href="/admin/users/{{ managed_user.id }}">Profile</a><a href="/admin/users/{{ managed_user.id }}?tab=access">Access</a><a href="/admin/users/{{ managed_user.id }}?tab=security">Security</a><a href="/admin/users/{{ managed_user.id }}?tab=activity">Activity</a></div>
     </details>
   </div>
@@ -57,25 +98,27 @@
 </div>
 <p data-user-empty {% if admin_users %}hidden{% endif %} class="muted">No matching users.</p>
 {% if current_user.can('users.create') %}
-<dialog class="user-create-dialog" data-user-dialog aria-labelledby="create-user-title">
+<dialog class="user-create-dialog" data-user-dialog aria-labelledby="create-user-title"{% if create_user_error %} open{% endif %}>
   <div class="users-toolbar"><h2 id="create-user-title">Add User</h2><button type="button" class="user-icon-button" data-close-user aria-label="Close" title="Close"><img src="/static/icons/x.svg" alt=""></button></div>
-        <form class="user-create-form" method="post" action="/admin/users">
+        <form class="user-create-form" method="post" action="/admin/users" data-web-form>
+          {% if create_user_error %}<p class="notice danger" id="create-user-error" role="alert">{{ create_user_error }}</p>{% endif %}
           <label>
-            Display name
-            <input name="display_name" required>
+            Username
+            <input name="display_name" value="{{ create_user_name | default('') }}" maxlength="80" aria-describedby="create-user-name-help{% if create_user_error_field == 'display_name' %} create-user-error{% endif %}"{% if create_user_error_field == 'display_name' %} aria-invalid="true"{% endif %}>
+            <small class="muted" id="create-user-name-help">Leave blank to let the recipient choose their own username.</small>
           </label>
           <label>
             Email
-            <input name="email" type="email" autocomplete="off">
+            <input name="email" type="email" value="{{ create_user_email | default('') }}" autocomplete="off"{% if create_user_error_field == 'email' %} aria-invalid="true" aria-describedby="create-user-error"{% endif %}>
           </label>
           <label>
             Temporary password
-            <input name="password" type="password" autocomplete="new-password">
-            <small class="muted">Leave blank to generate a one-time setup link.</small>
+            <input name="password" type="password" autocomplete="new-password" aria-describedby="create-user-password-help{% if create_user_error_field == 'password' %} create-user-error{% endif %}"{% if create_user_error_field == 'password' %} aria-invalid="true"{% endif %}>
+            <small class="muted" id="create-user-password-help">Use at least 10 characters with uppercase and lowercase letters and a number. Leave blank to generate a one-time setup link.</small>
           </label>
-          {% if current_user.can('roles.manage') %}<label class="check-row"><input type="checkbox" name="is_admin"> Admin</label>{% endif %}
+          {% if current_user.can('roles.manage') %}<label class="check-row"><input type="checkbox" name="is_admin"{% if create_user_is_admin %} checked{% endif %}> Admin</label>{% endif %}
           <button type="submit">Create User</button>
         </form>
 </dialog>
 {% endif %}
-<script src="/static/users.js?v=1" defer></script>
+<script src="/static/users.js?v=2" defer></script>

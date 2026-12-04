@@ -1,0 +1,8 @@
+<label>
+  Public sharing preview
+  <select name="public_share_preview">
+    <option value="false" {% if not share_item.public_share_preview %}selected{% endif %}>Off</option>
+    <option value="true" {% if share_item.public_share_preview %}selected{% endif %}>On</option>
+  </select>
+  <small class="muted">{{ share_help }}</small>
+</label>
