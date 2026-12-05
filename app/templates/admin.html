@@ -410,7 +410,7 @@
                 <small class="muted">Unlisted puzzles stay out of search, latest, publishing, and the public Group Solve lobby.</small>
               </label>
               {% if can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
-                {% with share_item=puzzle, share_help='Public puzzles already have previews. Turn this on to allow a preview for an unlisted puzzle shared by link.' %}
+                {% with share_item=puzzle, share_help='Off by default. Turn on to share this published puzzle’s title, type, and thumbnail with anyone who has its link.' %}
                   {% include "share_preview_field.html" %}
                 {% endwith %}
               {% endif %}
