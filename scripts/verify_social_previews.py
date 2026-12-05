@@ -70,7 +70,7 @@ with SessionLocal() as db:
 
     for puzzle_id, options in {
         "scenic": {"title": title},
-        "legacy": {"public_share_preview": False},
+        "legacy": {},
         "private": {"puzzle_metadata": {"visibility": "private"}},
         "unlisted": {"puzzle_metadata": {"visibility": "unlisted"}, "public_share_preview": False},
         "unlisted-on": {"puzzle_metadata": {"visibility": "unlisted"}},
@@ -82,7 +82,9 @@ with SessionLocal() as db:
         "password": {"access_password_hash": "test-password-hash"},
         "locked": {},
     }.items():
-        values = {"title": f"Secret {puzzle_id}", "public_share_preview": True} | options
+        values = {"title": f"Secret {puzzle_id}"} | options
+        if puzzle_id != "legacy":
+            values.setdefault("public_share_preview", True)
         db.add(Puzzle(
             id=puzzle_id, puzzle_type="maze", theme="Private theme", difficulty="easy",
             created_by_id=owner.id, prompt="Private prompt", print_payload={}, play_payload={},
@@ -91,7 +93,8 @@ with SessionLocal() as db:
     for kind, payload in puzzle_examples.items():
         db.add(Puzzle(id=f"example-{kind}", puzzle_type=kind, title=f"Example {kind}",
                       theme="Demo", difficulty="easy", created_by_id=owner.id,
-                      play_payload=payload, print_payload=payload, solution_payload={"secret": "Never share"}))
+                      play_payload=payload, print_payload=payload, solution_payload={"secret": "Never share"},
+                      public_share_preview=True))
     db.add(PuzzleSeries(
         id="landscapes", title="Landscapes & Water", description="Scenic puzzles.",
         public_share_preview=True, require_previous=True, created_by_id=owner.id,
@@ -168,7 +171,8 @@ try:
         play = anonymous.get("/puzzles/scenic?play=1", max_redirects=0)
         assert play.status == 303 and "/login?return_to=" in play.headers["location"]
         assert 'property="og:title" content="Puzzary"' in anonymous.get("/puzzles/scenic?play=1").text()
-        assert anonymous.get("/puzzles/legacy/share").ok
+        assert anonymous.get("/puzzles/legacy", max_redirects=0).status == 303
+        assert 'property="og:title" content="Puzzary"' in anonymous.get("/puzzles/legacy").text()
         assert anonymous.get("/puzzles/unlisted-on/share").ok
         assert anonymous.get("/puzzles/unlisted-on").ok
         library = admin.get("/library?q=Example&limit=60").text()
@@ -194,7 +198,7 @@ try:
         assert 'property="og:title" content="Puzzary"' in invite.text()
 
         private_body = anonymous.get("/puzzles/missing/share").text()
-        for puzzle_id in ("unlisted", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
+        for puzzle_id in ("legacy", "unlisted", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
             path = f"/puzzles/{puzzle_id}/share"
             result = anonymous.get(path)
             assert result.status == 404 and result.text() == private_body, puzzle_id
@@ -226,6 +230,11 @@ try:
         assert settings.ok and settings.json() == {
             "enabled": True, "url": f"{origin}/games/puzzles/unlisted-on/share",
         }, settings.text()
+        assert anonymous.get("/puzzles/unlisted-on/share").ok
+        settings = api.put("/api/puzzles/scenic/share-preview", data={"enabled": False})
+        assert settings.ok and settings.json() == {"enabled": False, "url": None}
+        assert anonymous.get(image_path).status == 404
+        assert anonymous.get("/puzzles/scenic", max_redirects=0).status == 303
         assert anonymous.get("/puzzles/unlisted-on/share").ok
         settings = api.put("/api/series/landscapes/share-preview", data={"enabled": False})
         assert settings.ok and settings.json() == {"enabled": False, "url": None}, settings.text()

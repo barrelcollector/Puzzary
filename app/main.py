@@ -9980,15 +9980,14 @@ def share_preview_path(request: Request, kind: str, item_id: str) -> str:
 def puzzle_share_available(puzzle: Puzzle | None) -> bool:
     if (
         puzzle is None
+        or not puzzle.public_share_preview
         or not puzzle_is_published(puzzle)
         or puzzle.access_password_hash
     ):
         return False
     metadata = puzzle.puzzle_metadata or {}
     visibility = str(metadata.get("visibility", "")).lower()
-    if visibility in {"hidden", "private"} or (
-        puzzle_is_unlisted(puzzle) and not (visibility == "unlisted" and puzzle.public_share_preview)
-    ):
+    if puzzle_is_unlisted(puzzle) and visibility != "unlisted":
         return False
     archive_at = normalize_publish_at(puzzle.auto_archive_at)
     if archive_at is not None and archive_at <= utcnow():
