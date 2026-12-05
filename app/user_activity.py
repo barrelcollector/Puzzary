@@ -47,7 +47,10 @@ def progress_states(db, user, puzzles, *, include_unplayed_totals=True):
         PuzzleAttempt.puzzle_id, func.count().label('attempts'),
         func.sum(case((PuzzleAttempt.is_correct.is_(True), 1), else_=0)).label('correct_attempts'),
         func.max(PuzzleAttempt.created_at).label('last_attempt'),
-    ).where(PuzzleAttempt.user_id == user.id, PuzzleAttempt.puzzle_id.in_(ids)).group_by(PuzzleAttempt.puzzle_id))}
+    ).join(Puzzle, Puzzle.id == PuzzleAttempt.puzzle_id).where(
+        PuzzleAttempt.user_id == user.id, PuzzleAttempt.puzzle_id.in_(ids),
+        PuzzleAttempt.play_version == Puzzle.play_version,
+    ).group_by(PuzzleAttempt.puzzle_id))}
     solutions = {}
     if not include_unplayed_totals:
         active_ids = saved.keys() | attempts.keys()

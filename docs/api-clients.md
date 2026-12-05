@@ -64,6 +64,25 @@ The manifest has schema `puzzary.print-manifest.v1`. Each puzzle job contains it
 
 Fetch `pdf_url` with the same bearer header. A `render_url` carries a puzzle-specific token that expires after 15 minutes and should be treated as sensitive; request a new manifest instead of storing it. Print feeding, cutter commands, queues, retries, and physical-printer status remain the print service's responsibility.
 
+## Revision-aware play and authoring
+
+Puzzle summary and progress responses include `puzzle_revision` and
+`play_version`. Send the play version loaded with the board as the
+`X-Puzzary-Play-Version` header on action, attempt, progress, activity, and reset
+requests. Include the board’s revision in `X-Puzzary-Puzzle-Revision` to preserve
+its exact version across compatible edits. If the server returns HTTP 409, reload the board
+and its progress before sending more edits. Existing callers can omit the
+header while the puzzle is still on play version 1.
+
+Accounts with edit permission for a puzzle can list history at
+`GET /api/admin/puzzles/{id}/revisions` and compare at
+`GET /api/admin/puzzles/{id}/revisions/{number}?compare={other_number}`.
+Use the response's `next_before` as the `before` query parameter to page back.
+To restore, send `POST /api/admin/puzzles/{id}/revisions/{number}/restore` with
+`expected_head` set to the current revision and an optional `change_note`.
+A changed head returns HTTP 409. Manual edit requests can include an optional
+`X-Puzzary-Change-Note` header.
+
 ## Client responsibilities
 
 External clients should discover supported puzzle types through

@@ -100,6 +100,9 @@ class PuzzleType:
     offline_progress_normalizer: Callable[[Any, dict], dict] | None = None
     offline_hash_mode: str = "exact"
     collaboration_undo_fields: tuple[str, ...] | None = None
+    revision_serializer: Callable[[dict], dict] | None = None
+    revision_compatible: Callable[[dict, dict], bool] | None = None
+    revision_diff: Callable[[dict, dict], list[str]] | None = None
 
 
 def fallback_preview(kind: str, label: str) -> dict:

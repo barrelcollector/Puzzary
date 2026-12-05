@@ -61,7 +61,8 @@
 </section>
 
 <section class="puzzle-layout" data-puzzle-layout>
-  <div class="panel puzzle-play-panel puzzle-play-panel--{{ puzzle.puzzle_type }}" data-puzzle-play-area>
+  <div class="panel puzzle-play-panel puzzle-play-panel--{{ puzzle.puzzle_type }}" data-puzzle-play-area data-puzzle-id="{{ puzzle.id }}" data-puzzle-play-version="{{ puzzle.play_version }}" data-puzzle-revision="{{ puzzle.revision_number }}">
+    <p aria-live="polite" data-puzzle-revision-status hidden>The puzzle changed. <a href="/puzzles/{{ puzzle.id }}">Reload the puzzle</a> before continuing.</p>
     {% if has_puzzle_template %}
       {% include puzzle_template %}
     {% endif %}
@@ -78,6 +79,8 @@
   <aside class="side">
     {% if not playable_puzzle_type and puzzle_type_definition %}
       <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/attempts">
+        <input type="hidden" name="play_version" value="{{ puzzle.play_version }}">
+        <input type="hidden" name="puzzle_revision" value="{{ puzzle.revision_number }}">
         <h2>Submit Answer</h2>
         <label>
           Answer
@@ -113,6 +116,8 @@
 
     {% if not group_id and not current_user.is_guest %}
     <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/reset" data-puzzle-reset>
+      <input type="hidden" name="play_version" value="{{ puzzle.play_version }}">
+      <input type="hidden" name="puzzle_revision" value="{{ puzzle.revision_number }}">
       <h2>Reset Puzzle</h2>
       <p class="muted">Clear your saved progress and answer attempts for this puzzle.</p>
       <button type="submit" class="danger-button">Reset</button>
@@ -194,6 +199,7 @@
 </section>
 {% endif %}
 </div>
+<script src="/static/puzzle-revision.js?v=1"></script>
 <script src="/static/celebration.js?v=4"></script>
 <script src="/static/group-solve.js?v=20"></script>
 <script src="/static/puzzle-actions.js?v=4"></script>

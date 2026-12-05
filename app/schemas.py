@@ -103,6 +103,8 @@ class PuzzleProgressResponse(BaseModel):
     expected_count: int
     found_count: int
     revision: str = "none"
+    puzzle_revision: int = 0
+    play_version: int = 1
 
 
 class OfflineProgressSync(BaseModel):
@@ -114,6 +116,8 @@ class OfflineProgressSync(BaseModel):
 
 class PuzzleSummary(BaseModel):
     id: str
+    puzzle_revision: int = 0
+    play_version: int = 1
     puzzle_type: str
     title: str
     theme: str
@@ -129,6 +133,11 @@ class PuzzleSummary(BaseModel):
     publication_state: Literal["draft", "scheduled", "published", "archived"] = "published"
     publish_at: datetime | None = None
     offline_allowed: bool = True
+
+
+class PuzzleRevisionRestore(BaseModel):
+    expected_head: int = Field(..., ge=1)
+    change_note: str = Field("", max_length=500)
 
 
 class PuzzlePrintPreview(BaseModel):

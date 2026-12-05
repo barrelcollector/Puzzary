@@ -1,7 +1,7 @@
 """Durable, privacy-safe puzzle activity events."""
 from sqlalchemy import desc, select
 
-from app.models import PuzzleActivityEvent
+from app.models import Puzzle, PuzzleActivityEvent
 
 
 EVENT_LABELS = {
@@ -34,6 +34,8 @@ def record_puzzle_event(
 ) -> PuzzleActivityEvent | None:
     if user_id is None or user_id < 0:
         return None
+    puzzle = db.get(Puzzle, puzzle_id)
+    play_version = puzzle.play_version if puzzle is not None else 1
     metadata = event_metadata or {}
     if once_per_run:
         recent = db.scalars(
@@ -41,6 +43,7 @@ def record_puzzle_event(
             .where(
                 PuzzleActivityEvent.puzzle_id == puzzle_id,
                 PuzzleActivityEvent.user_id == user_id,
+                PuzzleActivityEvent.play_version == play_version,
                 PuzzleActivityEvent.event_type.in_([event_type, "reset"]),
             )
             .order_by(desc(PuzzleActivityEvent.id))
@@ -58,6 +61,8 @@ def record_puzzle_event(
         puzzle_id=puzzle_id,
         user_id=user_id,
         event_type=event_type,
+        revision_number=db.info.get("puzzle_play_revision", (puzzle.revision_number or None) if puzzle else None),
+        play_version=play_version,
         event_metadata=metadata,
     )
     db.add(event)

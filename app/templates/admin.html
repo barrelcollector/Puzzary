@@ -462,7 +462,7 @@
             {% endif %}
             <div class="action-row">
               <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Open</a>
-              {% if can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a>{% endif %}
+              {% if can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a> <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions">Version history</a>{% endif %}
               {% if current_user.can('puzzles.export') %}<a class="ghost-link" href="/api/puzzles/{{ puzzle.id }}/export">Export</a>{% endif %}
               {% if publication_state in ['draft', 'scheduled'] and can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
                 <form method="post" action="/admin/puzzles/{{ puzzle.id }}/publish"><button type="submit" class="ghost-button">Publish now</button></form>
@@ -511,6 +511,7 @@
         {% if is_edit %}
           <span class="action-row">
             <a class="ghost-button" href="/puzzles/{{ selected_puzzle.id }}">Preview</a>
+            <a class="ghost-link" href="/admin/puzzles/{{ selected_puzzle.id }}/revisions">Version history</a>
             <a class="ghost-button" href="/api/puzzles/{{ selected_puzzle.id }}/export">Export</a>
             {% if publication_state in ['draft', 'scheduled'] and can_owned(current_user,'puzzles','publish',selected_puzzle.created_by_id) %}
               <form method="post" action="/admin/puzzles/{{ selected_puzzle.id }}/publish"><button type="submit">Publish now</button></form>
@@ -639,6 +640,7 @@
 {% endif %}{% endfor %}{% endif %}</textarea></label>
         </section>
 
+        {% if is_edit %}<label>Change note (optional) <input name="change_note" maxlength="500"></label>{% endif %}
         <div class="action-row">
           <button type="submit">Save</button>
           {% if is_edit %}

@@ -22,6 +22,7 @@ from app.models import GroupSolve, GroupMember, GroupAction, Puzzle, User
 from app.puzzles import get_puzzle_type, list_puzzle_types
 from app.group_presence import publish_state_change
 from app.permissions import puzzle_is_unlisted, puzzle_is_published
+from app.puzzle_revisions import assert_group_version, ensure_head, locked_puzzle
 
 router = APIRouter()
 SERVER_LIMIT = 50
@@ -611,6 +612,7 @@ def apply_attribution(state, events, actor, kind, revision, created_at):
 
 def snapshot(db, group, user):
     puzzle = db.get(Puzzle, group.puzzle_id)
+    assert_group_version(db, group, puzzle)
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if not plugin or not plugin.collaboration: raise HTTPException(410, 'Collaboration plugin is unavailable')
     context = collaboration_context(db, group)
@@ -657,6 +659,7 @@ def snapshot(db, group, user):
             'context': context,
             'completion_message': puzzle.completion_message or '',
             'completed': total > 0 and found == total,
+            'puzzle_revision': group.revision_number,
             'closed': is_closed,
             'expires_at': group.expires_at.isoformat(),
             'participant_limit': group.participant_limit, 'server_limit': SERVER_LIMIT,
@@ -695,8 +698,7 @@ def create_group(puzzle_id: str, payload: GroupOptions, request: Request, db: Se
     user = core().require_api_user(request, db)
     if payload.allow_guests and not user.can('groups.guests'):
         raise HTTPException(403, 'Only an admin host can allow guests')
-    puzzle = db.get(Puzzle, puzzle_id)
-    if not puzzle: raise HTTPException(404, 'Puzzle not found')
+    puzzle = locked_puzzle(db, puzzle_id)
     if not puzzle_is_published(puzzle): raise HTTPException(409, 'Publish this puzzle before starting Group Solve')
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if not plugin or not plugin.collaboration: raise HTTPException(400, 'This plugin does not support Group Solve')
@@ -704,7 +706,7 @@ def create_group(puzzle_id: str, payload: GroupOptions, request: Request, db: Se
         GroupSolve.host_id == user.id, GroupSolve.closed == False, GroupSolve.expires_at > now()))
     if count >= 20: raise HTTPException(429, 'Close an existing Group Solve before creating another')
     group = GroupSolve(id=uuid.uuid4().hex[:24], code=secrets.token_hex(5).upper(),
-                       puzzle_id=puzzle.id, host_id=user.id, state={'answers': {}}, cell_versions={},
+                       puzzle_id=puzzle.id, host_id=user.id, revision_number=ensure_head(db, puzzle), state={'answers': {}}, cell_versions={},
                        expires_at=now()+timedelta(days=7), moderator_undo=bool(payload.moderator_undo),
                        **payload.model_dump(exclude={'moderator_undo', 'puzzle_options', 'password', 'remove_password'}, exclude_none=True))
     if payload.remove_password:
@@ -1144,9 +1146,7 @@ def move_group(group_id: str, payload: MoveGroup, request: Request, db: Session 
     writable(group)
     if payload.revision != group.revision:
         raise HTTPException(409, 'Group changed; synchronize before moving')
-    puzzle = db.get(Puzzle, payload.puzzle_id)
-    if not puzzle:
-        raise HTTPException(404, 'Puzzle not found')
+    puzzle = locked_puzzle(db, payload.puzzle_id)
     if not puzzle_is_published(puzzle):
         raise HTTPException(409, 'Choose a published puzzle')
     core().require_puzzle_access(request, puzzle)
@@ -1164,6 +1164,9 @@ def move_group(group_id: str, payload: MoveGroup, request: Request, db: Session 
     if puzzle.id not in history and len(history) >= 100:
         raise HTTPException(409, 'This group has reached its 100-puzzle limit')
     group.puzzle_states = history
+    revisions = {**(group.puzzle_state_revisions or {}), group.puzzle_id: group.revision_number}
+    group.puzzle_state_revisions = revisions
+    group.revision_number = revisions[puzzle.id] if puzzle.id in revisions else ensure_head(db, puzzle)
     group.puzzle_id = puzzle.id
     group.state = history.get(puzzle.id) or configure_collaboration(plugin, {'answers': {}}, {}, puzzle.solution_payload)
     group.revision += 1

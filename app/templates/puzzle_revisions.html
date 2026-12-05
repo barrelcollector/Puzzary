@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Version history · {{ puzzle.title }}{% endblock %}
+{% block content %}
+<section class="puzzle-head">
+  <div>
+    <h1>Version history</h1>
+    <p>{{ puzzle.title }} · {{ publication_state | capitalize }}</p>
+  </div>
+  <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Back to puzzle editor</a>
+</section>
+
+{% if detail %}
+<section class="panel">
+  <h2>Revision {{ detail.number }} preview</h2>
+  <p>{{ detail.state | capitalize }} when recorded · {{ detail.editor or 'System or unknown editor' }} · <time datetime="{{ detail.timestamp }}">{{ activity_datetime_label(detail.timestamp) }}</time></p>
+  <h3>{{ detail.preview.title }}</h3>
+  <p class="muted">{{ detail.preview.puzzle_type | replace('_', ' ') | title }} · {{ detail.preview.difficulty }}</p>
+  {% if detail.preview.prompt %}<p>{{ detail.preview.prompt }}</p>{% endif %}
+  {% if diagram_uri %}<img src="{{ diagram_uri }}" alt="Puzzle layout at revision {{ detail.number }}" style="max-width:100%;height:auto">{% endif %}
+  {% if detail.preview.hints %}
+    <details><summary>Hints</summary><ol>{% for hint in detail.preview.hints %}<li>{{ hint }}</li>{% endfor %}</ol></details>
+  {% endif %}
+
+  <h3>Compare revisions</h3>
+  <form method="get" action="/admin/puzzles/{{ puzzle.id }}/revisions/{{ detail.number }}" class="action-row">
+    <label>Compare with revision
+      <input type="number" name="compare" min="1" max="{{ puzzle.revision_number }}" value="{{ detail.compared_to or '' }}" required>
+    </label>
+    <button type="submit" class="ghost-button">Compare</button>
+  </form>
+  {% if detail.changes %}
+    <ul>
+      {% for change in detail.changes %}
+        <li><strong>{{ change.label }}</strong>
+          {% if 'before' in change %}
+            <div style="overflow-wrap:anywhere">
+              <div>Revision {{ detail.compared_to }} · {{ change.before | join(' / ') if change.before is not string and change.before is sequence else change.before or 'Empty' }}</div>
+              <div>Revision {{ detail.number }} · {{ change.after | join(' / ') if change.after is not string and change.after is sequence else change.after or 'Empty' }}</div>
+            </div>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% elif detail.compared_to %}
+    <p class="muted">No content differences.</p>
+  {% endif %}
+
+  {% if can_restore and detail.number != puzzle.revision_number %}
+    <h3>Restore this revision</h3>
+    <p>Restoring creates a new revision using the current publishing, privacy, and access settings. Changes to a published puzzle go live on save.</p>
+    {% if detail.changes_gameplay %}
+      <p>Active Group Solve sessions must be closed first. Previous progress and attempts will stay in history, and players will start fresh on the restored board.</p>
+    {% endif %}
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/revisions/{{ detail.number }}/restore">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="expected_head" value="{{ puzzle.revision_number }}">
+      <label>Change note <input name="change_note" maxlength="500"></label>
+      <label class="check-label"><input type="checkbox" required> Apply this version to the current puzzle</label>
+      <button type="submit">Restore revision {{ detail.number }}</button>
+    </form>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Recorded versions</h2>
+  {% for item in history %}
+    <div class="row">
+      <div style="overflow-wrap:anywhere">
+        <a href="/admin/puzzles/{{ puzzle.id }}/revisions/{{ item.number }}"><strong>Revision {{ item.number }}</strong></a>
+        {% if item.number == puzzle.revision_number %}<span class="status-pill">Current</span>{% endif %}
+        <div>{{ item.state | capitalize }} · {{ item.editor or 'System or unknown editor' }} · <time datetime="{{ item.timestamp }}">{{ activity_datetime_label(item.timestamp) }}</time></div>
+        {% if item.restored_from %}<p>Restored from revision {{ item.restored_from }}.</p>{% endif %}
+        {% if item.note %}<p>{{ item.note }}</p>{% endif %}
+      </div>
+    </div>
+  {% else %}
+    <p class="muted">History starts with the next recorded edit or play session.</p>
+  {% endfor %}
+  {% if next_before %}
+    <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions?before={{ next_before }}">Older revisions</a>
+  {% endif %}
+</section>
+{% endblock %}

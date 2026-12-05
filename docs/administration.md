@@ -94,6 +94,35 @@ authenticator or recovery codes available for the move. Keep the instance's
 session secret with its protected backups so Puzzary can decrypt stored TOTP
 secrets after a restore.
 
+## Puzzle version history
+
+Open **Admin > Puzzles > Version history** to preview a recorded version, compare
+it with another version, or restore it. The puzzle editor accepts an optional
+change note. History records the editing account and publication state at the
+time of each save. A scheduled puzzle becomes public at its existing publish
+time, even if its latest recorded revision says **Scheduled**.
+
+Edits to published puzzles take effect when saved. Restoring appends a revision
+while retaining the current publication, schedule, archive, visibility, offline,
+and access settings. Restoring a non-draft puzzle requires publish permission.
+Select **Compare** to review content changes before applying a restore.
+
+Compatible edits keep current attempts, saves, and Group Solve state. Changes to
+playable content or answers start a new play version, retain earlier attempts
+and saves as historical records, and require players to reload. Close any active
+Group Solve session using the puzzle before saving an incompatible edit. This
+also applies to puzzles that the session visited earlier. A closed session
+keeps its revision reference and can no longer load its board after an
+incompatible edit.
+
+Older puzzles acquire a baseline snapshot on the first recorded edit or gameplay
+write. Preexisting activity without a recorded revision is preserved with its
+original play version. Revision snapshots are compressed and retained until the
+puzzle is deleted. History covers the puzzle definition and its settings.
+Custom thumbnail files and guest-link settings have their own management
+controls. Access secrets and raw historical solutions are excluded from the
+history views.
+
 ## Puzzle modules
 
 Puzzle implementations and optional content packages are installed under

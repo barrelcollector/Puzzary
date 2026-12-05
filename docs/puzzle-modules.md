@@ -406,6 +406,27 @@ Every print-enabled module automatically participates in:
 - `/puzzles/{id}/print/render`
 - `/api/puzzles/{id}/print-preview`
 
+## Puzzle revisions
+
+Core captures the complete puzzle definition when it changes and creates a
+fresh play version when either the playable or solution payload changes.
+Modules can provide these optional `PuzzleType` hooks.
+
+- `revision_serializer(snapshot)` returns JSON-compatible module data that Core
+  stores alongside the canonical fields. Use it to capture a deterministic
+  representation of gameplay settings for comparison. Core restores the
+  canonical fields from the selected snapshot.
+- `revision_compatible(before, after)` returns whether progress and Group Solve
+  state are safe to use with the edited definition. Core always treats a module
+  type change as incompatible. Preserve correctness when returning true even
+  for a small change in payload structure.
+- `revision_diff(before, after)` returns short user-visible labels for changes.
+  Keep solutions, hidden board state, and secrets out of these labels.
+
+Hooks receive revision snapshots that can contain private puzzle data. Treat
+those values as read-only and keep them within the server process. Modules
+without hooks use Core's default behavior.
+
 ## Module Metadata API
 
 Authorized API clients can inspect the current module contract:
