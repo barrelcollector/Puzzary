@@ -1,0 +1,9 @@
+<div data-auto-archive-field>
+  <label>
+    Auto-archive
+    <input type="datetime-local" name="auto_archive_at" value="{{ archive_value }}">
+    <small class="muted">{{ puzzary_timezone }}. Leave blank for no automatic archive.</small>
+  </label>
+  <button type="button" class="ghost-button" data-clear-auto-archive hidden>Clear auto-archive</button>
+  <small class="muted" role="status" data-auto-archive-feedback></small>
+</div>

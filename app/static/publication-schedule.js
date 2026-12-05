@@ -1,9 +1,22 @@
 (function () {
+  document.querySelectorAll("[data-auto-archive-field]").forEach((field) => {
+    const input = field.querySelector('input[name="auto_archive_at"]');
+    const button = field.querySelector("[data-clear-auto-archive]");
+    const feedback = field.querySelector("[data-auto-archive-feedback]");
+    button.hidden = false;
+    input.addEventListener("input", () => { feedback.textContent = ""; });
+    button.addEventListener("click", () => {
+      input.value = "";
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+      input.dispatchEvent(new Event("change", {bubbles: true}));
+      feedback.textContent = "Save to remove the auto-archive schedule.";
+    });
+  });
   document.querySelectorAll("[data-publish-at-input]").forEach((input) => {
     const preview = input.closest("label")?.querySelector("[data-publish-at-preview]");
     const form = input.closest("form");
     const archiveInput = form?.querySelector('input[name="auto_archive_at"]');
-    let managedArchive = Boolean(archiveInput && archiveInput.value);
+    let managedArchive = Boolean(form?.hasAttribute("data-generation-form") && archiveInput?.value);
     archiveInput?.addEventListener("input", () => { managedArchive = false; });
     if (!preview) return;
     const render = () => {
