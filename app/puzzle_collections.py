@@ -21,7 +21,7 @@ from app.web_errors import WebFormError
 
 
 Visibility = Literal["public", "unlisted", "restricted"]
-CollectionFilter = Literal["discover", "bookmarked", "managed"]
+CollectionFilter = Literal["discover", "shared", "bookmarked", "managed"]
 EntryAction = Literal["up", "down", "remove"]
 PAGE_SIZE = 24
 MAX_ENTRIES = 100
@@ -78,6 +78,9 @@ def list_collections(db, user, *, q="", tag="", scope="discover", offset=0):
                 PuzzleCollection.visibility != "restricted", PuzzleCollection.created_by_id == user.id,
                 PuzzleCollection.viewers.any(User.id == user.id),
             ))
+    elif scope == "shared":
+        query = query.where(PuzzleCollection.visibility == "restricted",
+                            PuzzleCollection.viewers.any(User.id == user.id))
     elif scope == "managed":
         if not user.can("puzzles.metadata.any"):
             query = query.where(PuzzleCollection.created_by_id == user.id)

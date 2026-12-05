@@ -8,6 +8,7 @@
   </div>
   <nav class="action-row" aria-label="Collection views">
     <a class="ghost-link" href="/collections" {% if scope == "discover" %}aria-current="page"{% endif %}>Discover</a>
+    <a class="ghost-link" href="/collections?scope=shared" {% if scope == "shared" %}aria-current="page"{% endif %}>Shared with me</a>
     <a class="ghost-link" href="/collections?scope=bookmarked" {% if scope == "bookmarked" %}aria-current="page"{% endif %}>Bookmarked</a>
     <a class="ghost-link" href="/collections?scope=managed" {% if scope == "managed" %}aria-current="page"{% endif %}>Managed</a>
   </nav>

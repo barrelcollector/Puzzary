@@ -10,7 +10,7 @@ Accounts with puzzle metadata permissions can create collections. Choose **New c
 - **Unlisted** collections open by link for signed-in accounts with library access.
 - **Restricted** collections open for the owner, accounts listed in **Restricted viewers**, and users with permission to manage any puzzle's metadata.
 
-Share the collection's page URL. Signed-in players can bookmark eligible collections and find them under **Bookmarked**. Bookmarking never grants access. Revoking a viewer's access or changing visibility takes effect when the page is next requested.
+Share the collection's page URL. Players added as restricted viewers can also find the collection under **Shared with me**. Signed-in players can bookmark eligible collections and find them under **Bookmarked**. Bookmarking never grants access. Revoking a viewer's access or changing visibility takes effect when the page is next requested.
 
 Collections can mix puzzles from any installed module. Unlisted, password-protected, draft, scheduled, archived, and unavailable-module puzzles are omitted from the player view. If an existing entry later becomes unavailable, the editor lets the curator move or remove it without displaying puzzle details. Deleting a puzzle removes its memberships. Deleting a collection preserves its puzzles.
 
@@ -22,7 +22,7 @@ Use a Puzzary API token in the `Authorization: Bearer <token>` header. The token
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/collections` | Browse public, bookmarked, or managed collections. Pass `scope=discover`, `scope=bookmarked`, or `scope=managed`. Optional filters are `q` and the tag slug `tag`. Pass the returned `next_offset` to get the next page. |
+| `GET /api/collections` | Browse public, directly shared, bookmarked, or managed collections. Pass `scope=discover`, `scope=shared`, `scope=bookmarked`, or `scope=managed`. Optional filters are `q` and the tag slug `tag`. Pass the returned `next_offset` to get the next page. |
 | `POST /api/collections` | Create a collection owned by the token's account. |
 | `GET /api/collections/{id}` | Read metadata, eligible entries, safe previews, personal progress, and the suggested next puzzle. |
 | `GET /api/collections/{id}/edit` | Read edit settings, entry IDs, and eligible puzzles to add. Accepts `q` and `offset` for candidate search. |

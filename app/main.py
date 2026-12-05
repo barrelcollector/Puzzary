@@ -6750,7 +6750,7 @@ def collection_bookmark_page(collection_id: str, request: Request, csrf: str = F
 @app.get("/api/collections", tags=["Collections"])
 def api_collections(response: Response, q: str = "", tag: str = "", scope: collections.CollectionFilter = "discover",
                     offset: int = 0, user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
-    """Discover public collections or browse the caller's bookmarks and managed collections."""
+    """Discover public collections or browse collections shared with, bookmarked by, or managed by the caller."""
     response.headers.update(COLLECTION_HEADERS)
     offset = max(offset, 0)
     items, more = collections.list_collections(db, user, q=q.strip()[:160], tag=tag.strip()[:80], scope=scope, offset=offset)

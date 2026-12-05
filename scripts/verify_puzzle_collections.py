@@ -27,8 +27,9 @@ os.environ.update({
 from itsdangerous import TimestampSigner
 from PIL import Image
 from playwright.sync_api import Error, expect, sync_playwright
+from sqlalchemy import inspect
 
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.main import SESSION_SECRET, hash_password, issue_api_token
 from app.models import AppSetting, Puzzle, PuzzleAttempt, PuzzleSeries, PuzzleSeriesEntry, PuzzleTag, User
 from app.permissions import initialize_permissions
@@ -55,6 +56,7 @@ def add_puzzle(db, puzzle_id, kind="maze", **fields):
     ))
 
 
+assert not inspect(engine).get_table_names(), "Use an empty, disposable test database."
 upgrade_database()
 with SessionLocal() as db:
     owner = User(display_name="Collections Owner", is_admin=True, password_hash=hash_password("Collections-owner-123"))
@@ -168,6 +170,17 @@ try:
         require_status(outsider_api.get(private), 404)
         require_status(outsider_api.get(private + "/edit"), 404)
         assert "Restricted mix" not in player_api.get("/api/collections").text()
+        shared = "/api/collections?scope=shared"
+        assert [item["id"] for item in require_status(player_api.get(shared), 200).json()["items"]] == [restricted["id"]]
+        assert not require_status(outsider_api.get(shared), 200).json()["items"]
+        assert not require_status(owner_api.get(shared), 200).json()["items"]
+        assert not require_status(player_api.get(shared + "&q=unrelated"), 200).json()["items"]
+        player_web = browser.new_context(base_url=base)
+        player_web.add_cookies([{"name": "session", "value": player_cookie, "url": base}])
+        player_page = player_web.new_page()
+        require_status(player_page.goto("/collections"), 200)
+        player_page.get_by_role("link", name="Shared with me").click()
+        expect(player_page.get_by_role("link", name="Restricted mix")).to_have_attribute("href", restricted["url"])
         require_status(player_api.put(private + "/bookmark"), 204)
         require_status(player_api.put(private + "/bookmark"), 204)
         assert player_api.get("/api/collections?scope=bookmarked").json()["items"][0]["id"] == restricted["id"]
@@ -188,6 +201,9 @@ try:
         require_status(owner_api.put(private, data={"title": "Restricted mix"}), 200)
         require_status(player_api.get(private), 404)
         require_status(player_api.get(cover), 404)
+        assert not require_status(player_api.get(shared), 200).json()["items"]
+        player_page.reload()
+        expect(player_page.get_by_text("No collections found.")).to_be_visible()
         assert not player_api.get("/api/collections?scope=bookmarked").json()["items"]
         require_status(owner_api.put(private, data={"title": "Unlisted mix", "visibility": "unlisted"}), 200)
         require_status(outsider_api.get(private), 200)
@@ -208,9 +224,6 @@ try:
         assert all(entry["progress"]["status"] == "not_started" for entry in outsider_api.get(public).json()["entries"]
                    if entry["progress"] is not None)
         assert owner_api.get(public + "/edit").json()["entries"][-1]["puzzle_id"] is None
-        player_web = browser.new_context(base_url=base)
-        player_web.add_cookies([{"name": "session", "value": player_cookie, "url": base}])
-        player_page = player_web.new_page()
         require_status(player_page.goto(public_path), 200)
         expect(player_page.get_by_text("1 of 2 completed")).to_be_visible()
         player_page.get_by_role("link", name="Continue", exact=True).click()
