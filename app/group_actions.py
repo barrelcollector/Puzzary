@@ -40,6 +40,7 @@ def row_collaboration():
         if kind == 'check': state['checked'] = True
         state['incorrect'] = [k for k, v in answers.items() if v != expected.get(k)] if state.get('checked') else []
         return state
+    apply.group_undo_fields = ('incorrect',)
     return apply
 
 
@@ -104,4 +105,5 @@ def cell_collaboration(normalizer):
         state['incorrect'] = []
         state['completed'] = bool(editable) and all(answers.get(k) == v for k, v in editable.items())
         return state
+    apply.group_undo_fields = ('incorrect', 'completed')
     return apply

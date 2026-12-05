@@ -362,6 +362,29 @@ Optional templates use the module slug:
 
 Without a custom play template, Puzzary falls back to a simple prompt and answer form. Without a custom solution template, admins see the raw solution payload.
 
+## Shared action history
+
+Group Solve records a solution-free activity feed for every collaboration
+module. The built-in `cell_collaboration` and `row_collaboration` adapters
+automatically support reversals of validated answer patches.
+
+A custom module can opt in by setting `PuzzleType.collaboration_undo_fields`
+to a tuple of derived, deterministic state fields it recomputes from answers.
+Use an empty tuple for an answers-only patch. Opt in only when disjoint patches
+can be applied independently and undo uses the same validation as an ordinary
+patch. The adapter receives a normal `kind: patch` with the earlier answer
+values or empty strings for cleared entries. Core rejects a reversal if
+validation fails, if an unrelated answer would change, or if a non-derived
+state field would change. Reversible patches must attribute only the answer
+keys they edit. Keep irreversible effects outside the declared derived fields.
+
+Hints, reveals, checks, and module-specific actions that cannot use a validated
+inverse patch remain read-only in the feed. A later irreversible action blocks
+reversing earlier moves across it. API clients submit `undo` or `redo` on the
+group's `actions` route with the current revision, puzzle ID, a unique action
+ID, and the history row's `target_revision`. The server constructs the inverse
+patch and applies the session's authorization and conflict rules.
+
 ## Print Support
 
 Modules can provide `app/templates/puzzle_print/{slug}.html` for custom print rendering without editing the central print dispatcher. It receives `puzzle`, `print_payload`, `print_layout`, `print_mode`, and the authorized `print_progress` snapshot; include necessary module CSS in the fragment so immutable issue snapshots preserve it. The snapshot never includes solution data or Group Solve attribution bookkeeping.

@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
+from app import group_history
 from app.database import get_db
 from app.models import GroupSolve, GroupMember, GroupAction, Puzzle, User
 from app.puzzles import get_puzzle_type, list_puzzle_types
@@ -66,6 +67,7 @@ class GroupOptions(BaseModel):
     allow_spectators: bool | None = None
     join_locked: bool = False
     edits_paused: bool = False
+    moderator_undo: bool | None = None
     puzzle_options: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
@@ -272,6 +274,7 @@ def settings_result(db, group, user):
         'allow_spectators': bool(group.allow_spectators),
         'join_locked': bool(group.join_locked),
         'edits_paused': bool(group.edits_paused),
+        'moderator_undo': group.moderator_undo,
     }
 
 
@@ -351,8 +354,9 @@ class Action(BaseModel):
     revision: int = Field(ge=0)
     puzzle_id: str | None = Field(default=None, max_length=26)
     kind: Literal['patch', 'check', 'hint', 'reveal', 'clue', 'reveal_entry', 'check_entry',
-                  'reveal_cell', 'flag', 'reset'] = 'patch'
+                  'reveal_cell', 'flag', 'reset', 'undo', 'redo'] = 'patch'
     target: str = Field(default='', max_length=80)
+    target_revision: int | None = Field(default=None, gt=0)
     changes: dict[str, str] = Field(default_factory=dict, max_length=4096)
 
 
@@ -404,9 +408,27 @@ def presence_members(db, group, user):
 
 def group_for(db, group_id, lock=False):
     query = select(GroupSolve).where(GroupSolve.id == group_id)
-    group = db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+    if lock:
+        if db.get_bind().dialect.name == 'sqlite':
+            # SQLite serializes writers, but SELECT FOR UPDATE is ignored.
+            table = GroupSolve.__table__
+            db.execute(update(table).where(table.c.id == group_id).values(revision=table.c.revision))
+        query = query.with_for_update().execution_options(populate_existing=True)
+    group = db.scalar(query)
     if not group: raise HTTPException(404, 'Group Solve not found')
     return group
+
+
+def authorized_group(request, db, group_id, *, lock=False):
+    group = group_for(db, group_id)
+    puzzle_id = group.puzzle_id
+    user = require_group_user(request, db, group)
+    # Authentication can commit token or guest activity, releasing any prior lock.
+    if lock:
+        group = group_for(db, group_id, True)
+    if group.puzzle_id != puzzle_id:
+        raise HTTPException(409, 'The group moved; synchronize before continuing')
+    return group, user
 
 
 def member_for(db, group, user, active=True):
@@ -516,6 +538,7 @@ def record_moderation_event(db, group, user, target: str, changes: dict[str, str
         contributions=[],
         created_at=now(),
     ))
+    group_history.trim_history(db, group.id)
 
 
 def configure_collaboration(plugin, state, options, solution):
@@ -594,9 +617,8 @@ def snapshot(db, group, user):
     found, total = plugin.progress_counter({**group.state, '_participants': context['participants']}, puzzle.solution_payload)
     members = db.execute(select(GroupMember, User).outerjoin(User, GroupMember.user_id == User.id)
                          .where(GroupMember.group_id == group.id).order_by(GroupMember.id)).all()
-    recent = db.scalars(select(GroupAction).where(GroupAction.group_id == group.id)
-                        .where(GroupAction.revision > group.puzzle_started_revision)
-                        .order_by(GroupAction.id.desc()).limit(20)).all()
+    actions = group_history.actions_for_visit(db, group)
+    recent = actions[:20]
     names = {participant_id(m): u.display_name if u else m.guest_name for m, u in members}
     styles = {participant_id(m): {'color': participant_color(index), 'marker': index + 1}
               for index, (m, _u) in enumerate(members)}
@@ -621,6 +643,13 @@ def snapshot(db, group, user):
     player_penalties = public_state.pop('player_penalties', {})
     if has_player_penalties and isinstance(player_penalties, dict):
         public_state['current_penalty'] = player_penalties.get(str(user.id), {})
+    is_closed = group.closed or utc(group.expires_at) <= now()
+    can_override = group.moderator_undo and moderator
+    history = group_history.activity_feed(
+        group, plugin, actions, user, names, styles, can_override=can_override,
+        read_only=is_closed or group.edits_paused or current_member.role == 'spectator'
+        or current_member.status != 'active', format_time=utc,
+    )
     return {'id': group.id, 'code': group.code, 'puzzle_id': group.puzzle_id,
             'host_id': group.host_id, 'user_id': user.id, 'revision': group.revision,
             'puzzle_epoch': group.puzzle_started_revision,
@@ -628,7 +657,7 @@ def snapshot(db, group, user):
             'context': context,
             'completion_message': puzzle.completion_message or '',
             'completed': total > 0 and found == total,
-            'closed': group.closed or utc(group.expires_at) <= now(),
+            'closed': is_closed,
             'expires_at': group.expires_at.isoformat(),
             'participant_limit': group.participant_limit, 'server_limit': SERVER_LIMIT,
             'allow_spectators': bool(group.allow_spectators), 'spectator_capacity': SPECTATOR_LIMIT,
@@ -640,6 +669,7 @@ def snapshot(db, group, user):
             'public_lobby': bool(group.public_lobby),
             'join_locked': bool(group.join_locked),
             'edits_paused': bool(group.edits_paused),
+            'moderator_undo': group.moderator_undo,
             'role': current_member.role or 'player',
             'can_allow_guests': moderator and user.can('groups.guests'),
             'can_moderate': moderator,
@@ -651,9 +681,10 @@ def snapshot(db, group, user):
             'invite_url': f'/groups/{group.id}',
             'members': presence_members(db, group, user),
             'contributors': sorted(contributor_data.values(), key=lambda item: (-item['current'], -item['actions'], item['name'].casefold())),
-            'recent': [{'revision': a.revision, 'user_id': a.user_id if a.user_id is not None else -a.guest_member_id,
-                        'name': names.get(a.user_id if a.user_id is not None else -a.guest_member_id, 'Player'),
-                        'kind': a.kind, 'target': a.target, 'at': utc(a.created_at).isoformat(),
+            'history': history,
+            'recent': [{'revision': a.revision, 'user_id': group_history.action_actor(a),
+                        'name': names.get(group_history.action_actor(a), 'Player'),
+                        'kind': a.kind, 'target': group_history.public_target(a), 'at': utc(a.created_at).isoformat(),
                         'keys': ([event.get('key') for event in (a.contributions or []) if event.get('key')]
                                  or list(a.changes or {}))}
                        for a in recent]}
@@ -674,8 +705,8 @@ def create_group(puzzle_id: str, payload: GroupOptions, request: Request, db: Se
     if count >= 20: raise HTTPException(429, 'Close an existing Group Solve before creating another')
     group = GroupSolve(id=uuid.uuid4().hex[:24], code=secrets.token_hex(5).upper(),
                        puzzle_id=puzzle.id, host_id=user.id, state={'answers': {}}, cell_versions={},
-                       expires_at=now()+timedelta(days=7),
-                       **payload.model_dump(exclude={'puzzle_options', 'password', 'remove_password'}, exclude_none=True))
+                       expires_at=now()+timedelta(days=7), moderator_undo=bool(payload.moderator_undo),
+                       **payload.model_dump(exclude={'moderator_undo', 'puzzle_options', 'password', 'remove_password'}, exclude_none=True))
     if payload.remove_password:
         raise HTTPException(422, 'A new session cannot remove a password')
     update_group_password(group, payload.password)
@@ -787,8 +818,7 @@ def public_group_lobby(request: Request, response: Response, q: str = '', puzzle
 
 @router.get('/api/groups/{group_id}')
 def read_group(group_id: str, request: Request, focus: str = '', db: Session = Depends(get_db)):
-    group = group_for(db, group_id, True)
-    user = require_group_user(request, db, group)
+    group, user = authorized_group(request, db, group_id, lock=True)
     member = member_for(db, group, user)
     member.seen_at = now(); member.focus = '' if member.role == 'spectator' else focus[:80]
     host_change = maybe_transfer_disconnected_host(db, group)
@@ -807,12 +837,7 @@ def group_invitation(group_id: str, request: Request, db: Session = Depends(get_
 
 @router.post('/api/groups/{group_id}/actions')
 def group_action(group_id: str, payload: Action, request: Request, db: Session = Depends(get_db)):
-    group = group_for(db, group_id)
-    puzzle_id = group.puzzle_id
-    user = require_group_user(request, db, group)
-    group = group_for(db, group_id, True)
-    if group.puzzle_id != puzzle_id:
-        raise HTTPException(409, 'The group moved to another puzzle')
+    group, user = authorized_group(request, db, group_id, lock=True)
     member = member_for(db, group, user); writable(group)
     if member.role == 'spectator':
         raise HTTPException(403, 'Spectators cannot change shared puzzle progress')
@@ -832,10 +857,12 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         raise HTTPException(409, 'The group moved to another puzzle; open the current puzzle')
     duplicate = db.scalar(select(GroupAction).where(GroupAction.group_id == group.id, GroupAction.action_id == str(payload.action_id)))
     if duplicate:
-        owner = duplicate.user_id if duplicate.user_id is not None else -duplicate.guest_member_id
+        owner = group_history.action_actor(duplicate)
         if owner != user.id: raise HTTPException(409, 'Action ID already used')
         return snapshot(db, group, user)
     if payload.revision > group.revision: raise HTTPException(409, 'Invalid future revision')
+    if payload.revision < group.revision - group_history.HISTORY_LIMIT:
+        raise HTTPException(409, 'Your session is behind the retained history; synchronize before editing')
     if payload.kind != 'patch' and payload.revision != group.revision:
         raise HTTPException(409, 'Group changed; retry after synchronizing')
     conflicts = [k for k in payload.changes if group.cell_versions.get(k, 0) > payload.revision]
@@ -854,22 +881,65 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         **collaboration_context(db, group),
     }
     before_state = deepcopy(group.state)
-    try: state = plugin.collaboration(group.state, action, puzzle.solution_payload)
-    except ValueError as error: raise HTTPException(422, str(error))
+    reversed_action = None
+    if payload.kind in group_history.CORRECTIONS:
+        if payload.changes or payload.target or payload.target_revision is None:
+            raise HTTPException(422, 'Choose an action from session history to reverse')
+        actions = group_history.actions_for_visit(db, group)
+        reversed_action = next((row for row in actions if row.revision == payload.target_revision), None)
+        if reversed_action is None:
+            raise HTTPException(409, 'That action is outside the retained history for this puzzle')
+        if (payload.kind == 'redo') != (reversed_action.kind == 'undo'):
+            raise HTTPException(422, 'Choose the matching Undo or Redo action')
+        can_override = group.moderator_undo and can_manage_group(user, group)
+        if group_history.action_actor(reversed_action) != user.id and not can_override:
+            raise HTTPException(403, 'Only the player who made this move can change it')
+        reason = group_history.correction_reason(
+            group, plugin, reversed_action, actions, user.id, can_override=can_override, read_only=False,
+        )
+        if reason:
+            raise HTTPException(409, reason)
+        state = group_history.apply_inverse(plugin, before_state, reversed_action, action, puzzle.solution_payload)
+        state['_attribution'] = deepcopy(before_state.get('_attribution', {}))
+    else:
+        if payload.target_revision is not None:
+            raise HTTPException(422, 'A target revision is only valid for Undo or Redo')
+        try:
+            state = plugin.collaboration(group.state, action, puzzle.solution_payload)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
     before = before_state.get('answers', {})
     after = state.get('answers', {})
     changed = {k: after.get(k, '') for k in set(before) | set(after) if before.get(k, '') != after.get(k, '')}
+    if payload.kind == 'patch' and state == before_state:
+        db.commit()
+        if host_change:
+            publish_state_change(group.id)
+        return snapshot(db, group, user)
     group.revision += 1
     actor = participant_id(member)
     created_at = now()
-    contributions = attribution_events(plugin, before_state, state, action, changed)
+    contributions = [] if reversed_action else attribution_events(plugin, before_state, state, action, changed)
     state = apply_attribution(state, contributions, actor, payload.kind, group.revision, created_at)
+    undo_data = None
+    if reversed_action:
+        group_history.restore_owners(state, reversed_action)
+        undo_data = group_history.inverse_patch(before_state, changed)
+    elif payload.kind == 'patch' and group_history.reversible_patch(
+        plugin, before_state, state, changed, payload.changes, contributions,
+    ):
+        undo_data = group_history.inverse_patch(before_state, changed)
     group.state = state
     group.cell_versions = {**group.cell_versions, **{k: group.revision for k in changed}}
     db.add(GroupAction(group_id=group.id, action_id=str(payload.action_id), user_id=member.user_id,
                        guest_member_id=member.id if member.user_id is None else None,
                        revision=group.revision, kind=payload.kind, target=payload.target,
-                       changes=changed, contributions=contributions, created_at=created_at))
+                       changes=changed, contributions=contributions, created_at=created_at,
+                       undo_data=undo_data, reverts_revision=reversed_action.revision if reversed_action else None,
+                       completion_change=group_history.completion_change(
+                           plugin, before_state, state, action['participants'], puzzle.solution_payload,
+                       )))
+    group_history.trim_history(db, group.id)
     db.commit()
     publish_state_change(group.id)
     return snapshot(db, group, user)
@@ -877,8 +947,7 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
 
 @router.post('/api/groups/{group_id}/presence')
 def update_presence(group_id: str, payload: Presence, request: Request, db: Session = Depends(get_db)):
-    group = group_for(db, group_id, True)
-    user = require_group_user(request, db, group)
+    group, user = authorized_group(request, db, group_id, lock=True)
     member = member_for(db, group, user)
     writable(group)
     if any(len(key) > 80 for key in payload.entry):
@@ -959,8 +1028,7 @@ def transfer_host(group_id: str, payload: HostTransfer, request: Request, db: Se
 
 @router.post('/api/groups/{group_id}/leave')
 def leave_group(group_id: str, request: Request, db: Session = Depends(get_db)):
-    group = group_for(db, group_id, True)
-    user = require_group_user(request, db, group)
+    group, user = authorized_group(request, db, group_id, lock=True)
     member = member_for(db, group, user, active=False)
     was_host = not getattr(user, 'is_guest', False) and user.id == group.host_id
     if member.status != 'removed': member.status = 'left'
@@ -996,6 +1064,9 @@ def group_settings(group_id: str, payload: GroupOptions, request: Request, db: S
         moderation_changes['joining'] = 'locked' if payload.join_locked else 'unlocked'
     if group.edits_paused != payload.edits_paused:
         moderation_changes['edits'] = 'paused' if payload.edits_paused else 'resumed'
+    if payload.moderator_undo is not None and group.moderator_undo != payload.moderator_undo:
+        group.moderator_undo = payload.moderator_undo
+        moderation_changes['moderator_undo'] = 'enabled' if payload.moderator_undo else 'disabled'
     group.public_lobby = payload.public_lobby
     group.join_locked = payload.join_locked
     group.edits_paused = payload.edits_paused

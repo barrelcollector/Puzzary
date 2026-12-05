@@ -44,6 +44,7 @@
     password:form.elements.password?.value || '', remove_password:!!form.elements.remove_password?.checked, public_lobby:!!form.elements.public_lobby?.checked,
     allow_spectators:form.elements.allow_spectators?.checked,
     join_locked:!!form.elements.join_locked?.checked, edits_paused:!!form.elements.edits_paused?.checked,
+    moderator_undo:!!form.elements.moderator_undo?.checked,
     puzzle_options:Object.fromEntries([...form.querySelectorAll('[data-group-option]')].map(input => [input.dataset.groupOption,input.value]))}; }
   for (const [selector, url, body] of [
     ['#group-create', `/api/puzzles/${panel.dataset.puzzle}/groups`, options],
@@ -310,6 +311,78 @@
     return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])]
       .filter(k => (a[k] || '') !== (b[k] || '')).map(k => [k, a[k] || '']));
   }
+  const historyList = panel.querySelector('#group-history-list');
+  const historyPlayer = panel.querySelector('#group-history-player');
+  const historyKind = panel.querySelector('#group-history-kind');
+  const historyTypes = {
+    patch:'Edit', check:'Check', check_entry:'Check entry', hint:'Hint', clue:'Clue',
+    reveal:'Reveal', reveal_entry:'Reveal entry', reveal_cell:'Open cell', flag:'Flag',
+    reset:'Reset', moderation:'Moderation', undo:'Undo', redo:'Redo'
+  };
+  let historyKey = '';
+  function updateHistoryFilter(select, entries, label) {
+    const current = select.value;
+    select.replaceChildren(new Option(label, ''));
+    for (const [value, text] of entries) select.add(new Option(text, value));
+    select.value = entries.has(current) ? current : '';
+  }
+  function showHistory(actions, force = false) {
+    if (!historyList) return;
+    const key = JSON.stringify(actions);
+    if (!force && key === historyKey) return;
+    if (key !== historyKey) {
+      updateHistoryFilter(historyPlayer, new Map(actions.map(action => [String(action.user_id), action.name])), 'All players');
+      updateHistoryFilter(historyKind, new Map(actions.map(action => [action.kind, historyTypes[action.kind] || 'Action'])), 'All action types');
+      historyKey = key;
+    }
+    const focused = historyList.contains(document.activeElement)
+      ? document.activeElement.closest('[data-history-revision]')?.dataset.historyRevision : '';
+    historyList.replaceChildren();
+    const filtered = actions.filter(action =>
+      (!historyPlayer.value || String(action.user_id) === historyPlayer.value)
+      && (!historyKind.value || action.kind === historyKind.value));
+    for (const action of filtered) {
+      const item = document.createElement('li');
+      item.dataset.historyRevision = action.revision;
+      item.tabIndex = -1;
+      if (action.color) item.style.setProperty('--player-color', action.color);
+      const name = document.createElement('strong');
+      name.textContent = action.marker ? `${action.name} · Player ${action.marker}` : action.name;
+      const description = document.createElement('div');
+      description.textContent = action.label;
+      if (action.completion_change) {
+        description.textContent += action.completion_change === 'completed' ? ' · Puzzle completed' : ' · Puzzle reopened';
+      }
+      const time = document.createElement('time');
+      time.dateTime = action.at;
+      time.textContent = new Date(action.at).toLocaleString();
+      item.append(name, description, time);
+      if (action.unavailable) {
+        const reason = document.createElement('small');
+        reason.textContent = action.unavailable;
+        item.append(reason);
+      } else {
+        const button = document.createElement('button');
+        const label = action.correction === 'redo' ? 'Redo' : 'Undo';
+        button.type = 'button';
+        button.className = 'ghost-button';
+        button.textContent = label;
+        button.setAttribute('aria-label', `${label} ${action.name}’s move: ${action.label}`);
+        button.addEventListener('click', async () => {
+          if (await send(action.correction, '', action.revision)) message(`${label} applied to the shared puzzle.`);
+        });
+        item.append(button);
+      }
+      historyList.append(item);
+      if (item.dataset.historyRevision === focused) item.focus({preventScroll:true});
+    }
+    const empty = panel.querySelector('#group-history-empty');
+    empty.hidden = filtered.length > 0;
+    empty.textContent = actions.length ? 'No actions match these filters.' : 'No shared actions yet.';
+  }
+  for (const filter of [historyPlayer, historyKind]) {
+    filter?.addEventListener('change', () => showHistory(snapshot?.history || [], true));
+  }
   function show(data, preserve = {}) {
     if (followPuzzle(data)) return;
     if (snapshot && data.revision < snapshot.revision) return;
@@ -356,6 +429,7 @@
     const playerLimit = data.participant_limit || data.server_limit;
     setText(panel.querySelector('#group-roster-counts'), `${data.player_count} / ${playerLimit} players · ${data.spectator_count} ${data.spectator_count === 1 ? 'spectator' : 'spectators'}`);
     if (ready && data.role !== 'spectator' && data.completed && !lastCompleted) window.PuzzaryCelebrate?.complete();
+    if (lastCompleted && !data.completed) window.PuzzaryCelebrate?.reset();
     lastCompleted = data.completed;
     const host = data.can_moderate;
     panel.querySelector('#group-host').hidden = !host;
@@ -372,6 +446,9 @@
     if (joinLocked) joinLocked.checked = data.join_locked;
     const editsPaused = panel.querySelector('#group-settings [name=edits_paused]');
     if (editsPaused) editsPaused.checked = data.edits_paused;
+    const moderatorUndo = settingsForm.elements.moderator_undo;
+    if (moderatorUndo) moderatorUndo.checked = data.moderator_undo;
+    showHistory(data.history || []);
     setText(panel.querySelector('#group-password-status'),data.password_protected ? 'Session password protection is enabled.' : 'Session password protection is disabled.');
     const list = panel.querySelector('#group-members');
     const visible = data.members.filter(m => ['active','pending'].includes(m.status));
@@ -481,7 +558,7 @@
   }
   window.PuzzaryGroup = {
     register(value) { adapter = value; pointer = null; observePointerSurface(); renderedState = ''; if (snapshot) show(snapshot); flushState(); },
-    action(kind,target='') { return send(kind,target); },
+    action(kind,target='') { return send(kind,target,targetRevision); },
     color(userId) { return playerColor(userId); },
     save() {
       if (groupSaveTimer !== null) return;
@@ -493,7 +570,7 @@
       return (await send('patch')) !== false;
     }
   };
-  async function send(kind, target = '') {
+  async function send(kind, target = '', targetRevision = null) {
     if (!ready || busy || moving || snapshot?.closed || snapshot?.edits_paused || snapshot?.role === 'spectator' || !adapter) return;
     const before = adapter.read(), changes = diff(before, baseline);
     if (kind !== 'patch' && Object.keys(changes).length) {
@@ -510,7 +587,7 @@
       const bytes = crypto.getRandomValues(new Uint8Array(16)); bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
       const hex = [...bytes].map(b => b.toString(16).padStart(2,'0')).join('');
       const actionId = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
-      const data = await api(`/api/groups/${id}/actions`, {action_id:actionId,revision:snapshot.revision,puzzle_id:panel.dataset.puzzle,kind,target,changes:kind === 'patch' ? changes : {}});
+      const data = await api(`/api/groups/${id}/actions`, {action_id:actionId,revision:snapshot.revision,puzzle_id:panel.dataset.puzzle,kind,target,target_revision:targetRevision,changes:kind === 'patch' ? changes : {}});
       notice = ''; success = true;
       show(data, diff(adapter.read(), before));
     } catch (error) {

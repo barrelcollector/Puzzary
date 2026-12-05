@@ -632,6 +632,7 @@ class GroupSolve(Base):
     allow_spectators: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     join_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     edits_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    moderator_undo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     closed: Mapped[bool] = mapped_column(Boolean, default=False)
     revision: Mapped[int] = mapped_column(Integer, default=0)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -661,7 +662,10 @@ class GroupMember(Base):
 
 class GroupAction(Base):
     __tablename__ = "group_actions"
-    __table_args__ = (UniqueConstraint("group_id", "action_id", name="uq_group_action"),)
+    __table_args__ = (
+        UniqueConstraint("group_id", "action_id", name="uq_group_action"),
+        Index("ix_group_actions_group_revision", "group_id", "revision"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     group_id: Mapped[str] = mapped_column(ForeignKey("group_solves.id"), index=True)
     action_id: Mapped[str] = mapped_column(String(36))
@@ -672,6 +676,9 @@ class GroupAction(Base):
     target: Mapped[str] = mapped_column(String(80), default="")
     changes: Mapped[dict] = mapped_column(JSON, default=dict)
     contributions: Mapped[list] = mapped_column(JSON, default=list)
+    undo_data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    reverts_revision: Mapped[int | None] = mapped_column(Integer)
+    completion_change: Mapped[str | None] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

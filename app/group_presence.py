@@ -41,19 +41,17 @@ def mark_state_changed(group_id):
 
 
 def read_snapshot(socket, group_id):
-    from app.groups import require_group_user, group_for, member_for, snapshot
+    from app.groups import authorized_group, member_for, snapshot
     with SessionLocal() as db:
-        group = group_for(db, group_id)
-        user = require_group_user(socket, db, group)
+        group, user = authorized_group(socket, db, group_id)
         member_for(db, group, user)
         return snapshot(db, group, user)
 
 
 def authorize(socket, group_id, value=None):
-    from app.groups import require_group_user, group_for, member_for, writable, now, presence_members, maybe_transfer_disconnected_host, clear_member_presence
+    from app.groups import authorized_group, member_for, writable, now, presence_members, maybe_transfer_disconnected_host, clear_member_presence
     with SessionLocal() as db:
-        group = group_for(db, group_id, True)
-        user = require_group_user(socket, db, group)
+        group, user = authorized_group(socket, db, group_id, lock=True)
         member = member_for(db, group, user)
         writable(group)
         member.seen_at = now()

@@ -53,6 +53,28 @@ The shipped Takuzu and Jigsaw modules are covered by the spectator regression.
 Jigsaw shows other players' committed placements. Piece motion during a drag
 requires support from the Jigsaw module.
 
+## Activity history and corrections
+
+Expand **Activity history** to see recent moves with the player, local time, and
+action. Filter by player or action type. The feed shows the current visit to a
+puzzle, newest first, and is available to approved players and spectators.
+
+Use **Undo** beside an eligible move you made. Use **Redo** on the corresponding
+undo. In **Session settings**, the host can allow participating hosts and
+administrators to reverse other players' moves. Spectators can read the feed.
+They need a player role to make corrections.
+
+A correction is unavailable if a later action touched any part of the move, if
+the module could not safely reverse the action, or if the group reset or moved
+to another puzzle. Hints, reveals, checks, and other actions outside the module's
+undo contract form a boundary for earlier moves. Independent answer edits stay
+in place. Corrections restore prior ownership and record when the shared puzzle
+becomes complete or reopens. They appear live for everyone in the session.
+
+Puzzary keeps a rolling window of 100 actions per session. Reconnecting and
+changing hosts retain the current visit's available history. The feed never
+displays submitted answers or hidden puzzle data.
+
 ## Privacy and availability
 
 Draft, archived, hidden, and otherwise private puzzles are never made public by
