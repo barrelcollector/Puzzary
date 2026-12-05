@@ -81,11 +81,11 @@
       <small class="muted">Optional. Leave blank to publish immediately. Timezone: {{ puzzary_timezone }}.</small>
       <span class="muted" data-publish-at-preview>Publishes immediately.</span>
     </label>{% endif %}
-    {% if can_owned(current_user,'puzzles','schedule',current_user.id) %}<label>
-      Auto-archive
-      <input type="datetime-local" name="auto_archive_at" value="{{ default_auto_archive_value() }}">
-      <small class="muted">{{ puzzary_timezone }}. Defaults to 24 hours from creation; clear it for no automatic archive.</small>
-    </label>{% endif %}
+    {% if can_owned(current_user,'puzzles','schedule',current_user.id) %}
+      {% with archive_value=default_auto_archive_value() %}
+        {% include "auto_archive_field.html" %}
+      {% endwith %}
+    {% endif %}
   </section>
 
   <section class="wizard-panel is-hidden" data-wizard-step>
@@ -102,5 +102,5 @@
 {% endblock %}
 {% block scripts %}
   <script src="/static/generation-form.js?v=10"></script>
-  <script src="/static/publication-schedule.js?v=1"></script>
+  <script src="/static/publication-schedule.js?v=2"></script>
 {% endblock %}

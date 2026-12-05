@@ -3588,8 +3588,8 @@ def schedule_puzzle(db: Session, actor: User, puzzle: Puzzle, value: datetime | 
     puzzle.puzzle_metadata = metadata
     puzzle.publish_at = publish_at
     puzzle.archived_at = None
-    archive_at = normalize_publish_at(puzzle.auto_archive_at)
-    if archive_at is None or archive_at <= publish_at:
+    archive_at = utc_datetime(puzzle.auto_archive_at)
+    if (archive_at is None and before_state == "draft") or (archive_at is not None and archive_at <= publish_at):
         puzzle.auto_archive_at = default_auto_archive_at(publish_at)
     audit(db, actor, "puzzle", puzzle.id,
           "puzzle.rescheduled" if before_state == "scheduled" else "puzzle.scheduled",
@@ -9135,16 +9135,20 @@ def admin_update_puzzle_metadata(
             update_puzzle_access_password(puzzle, access_password, remove_access_password)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        if 'auto_archive_at' in form:
-            require_owned(user,'puzzles','schedule',puzzle.created_by_id)
-            archive_at = parse_local_datetime(auto_archive_at or '', "Archive date/time")
-            if archive_at and puzzle.publish_at and puzzle_is_scheduled(puzzle) and archive_at <= normalize_publish_at(puzzle.publish_at):
-                raise HTTPException(422, "Auto-archive must be after scheduled publication")
-            puzzle.auto_archive_at = archive_at
+        was_scheduled = puzzle_is_scheduled(puzzle)
         if 'publish_at' in form:
             require_owned(user, 'puzzles', 'schedule', puzzle.created_by_id)
             require_owned(user, 'puzzles', 'publish', puzzle.created_by_id)
-            schedule_puzzle(db, user, puzzle, publish_at or '')
+            submitted_publication = (publish_at or '').strip()
+            if not was_scheduled or submitted_publication != local_datetime_value(puzzle.publish_at):
+                schedule_puzzle(db, user, puzzle, submitted_publication)
+        if 'auto_archive_at' in form:
+            require_owned(user, 'puzzles', 'schedule', puzzle.created_by_id)
+            archive_at = parse_local_datetime(auto_archive_at or '', "Archive date/time")
+            if archive_at and puzzle_is_scheduled(puzzle) and archive_at <= utc_datetime(puzzle.publish_at):
+                raise HTTPException(422, "Auto-archive must be after scheduled publication")
+            if not (was_scheduled and puzzle_is_draft(puzzle)):
+                puzzle.auto_archive_at = archive_at
         db.commit()
     parsed_return = urlparse(return_to)
     destination = parsed_return.path if not parsed_return.scheme and not parsed_return.netloc and parsed_return.path == "/admin/puzzles" else "/admin/puzzles"

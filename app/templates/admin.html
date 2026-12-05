@@ -388,11 +388,11 @@
                 </select>
               </label>
               {{ searchable_tag_picker('tag_ids', puzzle.tags, 'Tags') }}
-              {% if can_owned(current_user,'puzzles','schedule',puzzle.created_by_id) %}<label>
-                Auto-archive
-                <input type="datetime-local" name="auto_archive_at" value="{{ local_datetime_value(puzzle.auto_archive_at) }}">
-                <small class="muted">{{ puzzary_timezone }}. Leave blank for no automatic archive.</small>
-              </label>{% endif %}
+              {% if can_owned(current_user,'puzzles','schedule',puzzle.created_by_id) %}
+                {% with archive_value=local_datetime_value(puzzle.auto_archive_at) %}
+                  {% include "auto_archive_field.html" %}
+                {% endwith %}
+              {% endif %}
               {% if publication_state in ['draft', 'scheduled'] and can_owned(current_user,'puzzles','schedule',puzzle.created_by_id) and can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}<label>
                 Do not publish until
                 <input type="datetime-local" name="publish_at" value="{{ local_datetime_value(puzzle.publish_at) }}" data-publish-at-input data-timezone="{{ puzzary_timezone }}">
@@ -739,11 +739,11 @@
             <small class="muted">Optional. Leave blank to publish immediately. Timezone: {{ puzzary_timezone }}.</small>
             <span class="muted" data-publish-at-preview></span>
           </label>{% endif %}
-          {% if can_owned(current_user,'puzzles','schedule',current_user.id) %}<label>
-            Auto-archive
-            <input type="datetime-local" name="auto_archive_at" value="{{ default_auto_archive_value() }}">
-            <small class="muted">{{ puzzary_timezone }}. Defaults to 24 hours from creation; clear it for no automatic archive.</small>
-          </label>{% endif %}
+          {% if can_owned(current_user,'puzzles','schedule',current_user.id) %}
+            {% with archive_value=default_auto_archive_value() %}
+              {% include "auto_archive_field.html" %}
+            {% endwith %}
+          {% endif %}
         </section>
 
         <section class="wizard-panel is-hidden" data-wizard-step>
@@ -1889,7 +1889,7 @@
 {% block scripts %}
   <script src="/static/admin-layout.js?v=1"></script>
   <script src="/static/generation-form.js?v=14"></script>
-  <script src="/static/publication-schedule.js?v=1"></script>
+  <script src="/static/publication-schedule.js?v=2"></script>
   {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
   <script src="/static/manual-builder.js?v=3"></script>
   <script src="/static/completion-message.js?v=1"></script>
