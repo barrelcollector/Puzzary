@@ -9,7 +9,7 @@
   </div>
   <div class="puzzle-head-actions">
     {% if not current_user.is_guest %}
-    <a class="ghost-link" href="{{ return_to | default('/library') }}">Back to Library</a>
+    <a class="ghost-link" href="{{ return_to | default('/library') }}">{{ "Back to Collection" if return_to and return_to.startswith("/collections/") else "Back to Library" }}</a>
     {% if public_share_url %}
       <a class="ghost-link" href="{{ public_share_url }}">Share preview</a>
     {% endif %}

@@ -3435,3 +3435,30 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
   .admin-puzzle-filters,.admin-layout-new .admin-puzzle > .inline-form { grid-template-columns:minmax(0,1fr); }
   .admin-layout-new .admin-puzzle > .inline-form > * { grid-column:auto; }
 }
+
+.collection-cover {
+  display: block;
+  max-width: min(100%, 30rem);
+  max-height: 18rem;
+  height: auto;
+  object-fit: contain;
+  border-radius: .4rem;
+}
+
+.collection-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.collection-entries {
+  padding-inline-start: 1.5rem;
+}
+
+.collection-entries li {
+  margin-block-end: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.collection-entries .action-row {
+  margin-block-start: .25rem;
+}

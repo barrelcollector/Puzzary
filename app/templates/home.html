@@ -6,6 +6,7 @@
   <div class="panel">
     <h1>Puzzle &amp; Game Library</h1>
     <p class="muted">Create, organize, play, and share puzzles and games.</p>
+    <a class="ghost-link" href="/collections">Collections</a>
     {% if current_user.can('puzzles.generate') %}<a class="button-link" href="/generate">Generate Puzzle</a>{% endif %}
   </div>
 </section>
@@ -159,81 +160,7 @@
         {% set progress = progress_by_puzzle.get(puzzle.id, {'found':0,'total':0,'status':'not_started'}) %}
         {% set answers = preview_answers.get(puzzle.id, {}) %}
         <a class="puzzle-card" data-library-puzzle="{{ puzzle.id }}" data-progress-status="{{ progress.status }}" href="/puzzles/{{ puzzle.id }}?return_to={{ library_return_to }}" aria-labelledby="card-title-{{ loop.index }}" aria-describedby="card-details-{{ loop.index }}">
-          <div class="puzzle-preview puzzle-preview-{{ preview.kind }}{% if preview.image_url %} puzzle-preview-artwork{% endif %}" aria-hidden="true">
-            {% if preview.image_url %}
-              {% if preview.kind in ["jigsaw", "color"] %}
-                <div class="preview-art-placeholder preview-art-placeholder-{{ preview.kind }}"></div>
-              {% else %}
-                <div class="preview-fallback"><strong>{{ preview.icon }}</strong><span>{{ preview.label }}</span></div>
-              {% endif %}
-              <img class="library-thumbnail" src="{{ preview.image_url }}" alt="" loading="lazy" decoding="async">
-            {% elif preview.kind == "word_search" and preview.grid %}
-              <div class="preview-word-grid" style="--preview-cols: {{ preview.grid[0] | length or 1 }}; --preview-rows: {{ preview.grid | length }}">
-                {% for row in preview.grid %}
-                  {% for letter in row %}
-                    <span>{{ letter }}</span>
-                  {% endfor %}
-                {% endfor %}
-              </div>
-            {% elif preview.kind == "crossword" and preview.grid %}
-              <div class="preview-crossword-grid" style="--preview-cols: {{ preview.grid[0] | length or 1 }}; --preview-rows: {{ preview.grid | length }}">
-                {% for row in preview.grid %}
-                  {% set y = loop.index0 %}
-                  {% for cell in row %}
-                    {% if cell.open %}
-                      {% set entry = answers.get(loop.index0 ~ "," ~ y, "") %}
-                      <span class="open{% if entry %} player-entry{% endif %}">{% if cell.number %}<small>{{ cell.number }}</small>{% endif %}{{ entry }}</span>
-                    {% else %}
-                      <span class="block"></span>
-                    {% endif %}
-                  {% endfor %}
-                {% endfor %}
-              </div>
-            {% elif preview.kind == "sudoku" and preview.grid %}
-              <div class="preview-sudoku-grid" style="--preview-cols: {{ preview.grid[0] | length or 1 }}; --preview-rows: {{ preview.grid | length }}">
-                {% for row in preview.grid %}
-                  {% set y = loop.index0 %}
-                  {% for value in row %}
-                    {% set x = loop.index0 %}
-                    {% set key = x ~ "," ~ y %}
-                    {% set entry = answers.get(key, "") %}
-                    <span class="{% if key in preview.givens %}given{% elif entry %}player-entry{% endif %}{% if (x + 1) % (preview.box_cols or 3) == 0 and not loop.last %} box-right{% endif %}{% if (y + 1) % (preview.box_rows or 3) == 0 and y + 1 < preview.grid | length %} box-bottom{% endif %}">{{ preview.givens.get(key, entry) }}</span>
-                  {% endfor %}
-                {% endfor %}
-              </div>
-            {% elif preview.kind == "cross_equations" and preview.cells %}
-              <div class="preview-cross-equations-grid" style="--preview-cols: {{ preview.cells[0] | length or 1 }}; --preview-rows: {{ preview.cells | length }}">
-                {% for row in preview.cells %}
-                  {% for cell in row %}
-                    {% if cell.type == "number" %}
-                      <span class="number {% if cell.given %}given{% endif %}">{{ cell.value if cell.given else "" }}</span>
-                    {% elif cell.type == "symbol" %}
-                      <span class="symbol">{{ cell.value }}</span>
-                    {% else %}
-                      <span class="spacer"></span>
-                    {% endif %}
-                  {% endfor %}
-                {% endfor %}
-              </div>
-            {% elif preview.kind == "word_pyramid" %}
-              <div class="preview-pyramid">
-                {% for row in preview.rows %}
-                  <div class="preview-pyramid-row">
-                    {% for _ in range(row.length) %}
-                      <span>{{ row.given[loop.index0] if row.given else "" }}</span>
-                    {% endfor %}
-                  </div>
-                {% endfor %}
-              </div>
-            {% elif preview.kind in ["jigsaw", "color"] %}
-              <div class="preview-art-placeholder preview-art-placeholder-{{ preview.kind }}"></div>
-            {% else %}
-              <div class="preview-fallback">
-                <strong>{{ preview.icon }}</strong>
-                <span>{{ preview.label }}</span>
-              </div>
-            {% endif %}
-          </div>
+          {% include "library_preview.html" %}
           <div class="puzzle-card-body">
             <div class="library-status-row">
               <span class="puzzle-type-pill">{{ labels_by_type.get(puzzle.puzzle_type, puzzle.puzzle_type.replace("_", " ").title()) }}</span>

@@ -1,13 +1,13 @@
 """Bounded relationship loading and aggregate usage for large dictionaries."""
 from types import SimpleNamespace
 
-from sqlalchemy import and_, func, select, union
+from sqlalchemy import and_, func, literal, select, union, union_all
 from sqlalchemy.orm import defer, selectinload
 
 from app.clues import stored_definition_clues
 from app.models import (
     DictionaryDefinition, DictionaryWord, Puzzle, PuzzleTag, WordBank, WordBankWord, dictionary_definition_tag_links,
-    dictionary_word_tag_links, puzzle_tag_links, word_bank_tag_links,
+    collection_tag_links, dictionary_word_tag_links, puzzle_tag_links, word_bank_tag_links,
 )
 
 
@@ -26,6 +26,7 @@ def dictionary_statement(include_properties=True):
 TAG_LINKS = (
     ("puzzles", puzzle_tag_links), ("word_banks", word_bank_tag_links),
     ("words", dictionary_word_tag_links), ("definitions", dictionary_definition_tag_links),
+    ("collections", collection_tag_links),
 )
 
 
@@ -59,13 +60,15 @@ def unused_tag_count(db):
 
 
 def tag_usage_counts(db, tags):
-    usage = {tag.id: {"puzzles": 0, "word_banks": 0, "words": 0, "definitions": 0} for tag in tags}
+    usage = {tag.id: {name: 0 for name, _ in TAG_LINKS} for tag in tags}
     if not usage:
         return usage
-    for name, links in TAG_LINKS:
-        for tag_id, count in db.execute(select(links.c.tag_id, func.count())
-                                        .where(links.c.tag_id.in_(usage)).group_by(links.c.tag_id)):
-            usage[tag_id][name] = count
+    counts_by_kind = union_all(*(
+        select(links.c.tag_id, literal(name), func.count()).where(links.c.tag_id.in_(usage)).group_by(links.c.tag_id)
+        for name, links in TAG_LINKS
+    ))
+    for tag_id, name, count in db.execute(counts_by_kind):
+        usage[tag_id][name] = count
     for counts in usage.values():
         counts["total"] = sum(counts.values())
     return usage

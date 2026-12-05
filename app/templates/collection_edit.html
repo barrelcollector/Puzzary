@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit collection" if item else "New collection" }} · {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="action-row">
+    <a class="ghost-link" href="/collections?scope=managed">Managed collections</a>
+    {% if item %}<a class="ghost-link" href="{{ item.url }}">View collection</a>{% endif %}
+  </div>
+  <h1>{{ "Edit collection" if item else "New collection" }}</h1>
+  <form method="post" action="{{ item.url ~ '/edit' if item else '/collections' }}" data-web-form>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Name <input name="title" value="{{ item.title if item else '' }}" maxlength="160" required></label>
+    <label>Description <textarea name="description" maxlength="2000" rows="3">{{ item.description if item else '' }}</textarea></label>
+    <div>
+      <label>
+        <span id="collection-visibility-label">Visibility</span>
+        {% set visibility = item.visibility if item else "restricted" %}
+        <select name="visibility" aria-labelledby="collection-visibility-label" aria-describedby="collection-visibility-help">
+          <option value="restricted" {% if visibility == "restricted" %}selected{% endif %}>Restricted</option>
+          <option value="unlisted" {% if visibility == "unlisted" %}selected{% endif %}>Unlisted</option>
+          <option value="public" {% if visibility == "public" %}selected{% endif %}>Public</option>
+        </select>
+      </label>
+      <small id="collection-visibility-help" class="muted">Public collections appear in discovery. Unlisted collections open by link. Restricted collections open for the owner and permitted accounts.</small>
+    </div>
+    <div>
+      <label>
+        Restricted viewers
+        <textarea name="viewers" rows="3" maxlength="9000" aria-describedby="collection-viewers-help">{{ item.viewers | join('\n') if item else '' }}</textarea>
+      </label>
+      <small id="collection-viewers-help" class="muted">For restricted collections, use one account name per line.</small>
+    </div>
+    {% if tags %}
+      {% set selected = item.tags | map(attribute="id") | list if item else [] %}
+      <label>
+        <span id="collection-tags-label">Tags</span>
+        <select name="tag_ids" aria-labelledby="collection-tags-label" multiple size="5">
+          {% for tag in tags %}<option value="{{ tag.id }}" {% if tag.id in selected %}selected{% endif %}>{{ tag.name }} · {{ tag.tag_type }}</option>{% endfor %}
+        </select>
+      </label>
+    {% endif %}
+    <button type="submit">{{ "Save collection" if item else "Create collection" }}</button>
+  </form>
+</section>
+{% if item %}
+  <section class="panel" id="cover">
+    <h2>Cover image</h2>
+    {% if item.cover_url %}<img class="collection-cover" src="{{ item.cover_url }}" alt="Current collection cover">{% endif %}
+    <form method="post" action="{{ item.url }}/cover" enctype="multipart/form-data" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="upload">
+      <label>Image <input name="image" type="file" accept="image/png,image/jpeg,image/webp" required></label>
+      <button type="submit">{{ "Replace cover" if item.cover_url else "Upload cover" }}</button>
+    </form>
+    {% if item.cover_url %}
+      <form method="post" action="{{ item.url }}/cover" data-web-form>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="ghost-button" name="action" value="remove">Remove cover</button>
+      </form>
+    {% endif %}
+  </section>
+
+  <section class="panel" id="entries">
+    <h2>Puzzles</h2>
+    {% if item.entries %}
+      <ol class="collection-entries">
+        {% for entry in item.entries %}
+          <li>
+            <strong>{{ entry.title or "Unavailable puzzle" }}</strong>
+            <form method="post" action="{{ item.url }}/entries" data-web-form class="action-row">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="entry_id" value="{{ entry.entry_id }}">
+              <button type="submit" class="ghost-button" name="action" value="up" {% if loop.first %}disabled{% endif %} aria-label="Move {{ entry.title or 'unavailable puzzle' }} up">Move up</button>
+              <button type="submit" class="ghost-button" name="action" value="down" {% if loop.last %}disabled{% endif %} aria-label="Move {{ entry.title or 'unavailable puzzle' }} down">Move down</button>
+              <button type="submit" class="ghost-button" name="action" value="remove" aria-label="Remove {{ entry.title or 'unavailable puzzle' }}">Remove</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="muted">No puzzles added yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" id="add-puzzle">
+    <h2>Add a puzzle</h2>
+    <form method="get" action="{{ item.url }}/edit#add-puzzle">
+      <label>Find a puzzle <input name="q" type="search" value="{{ q }}" maxlength="160" placeholder="Title, type, or puzzle ID"></label>
+      <button type="submit">Search puzzles</button>
+    </form>
+    {% if choices %}
+      <form method="post" action="{{ item.url }}/entries" data-web-form>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="add">
+        <label>
+          <span id="collection-pick-label">Choose a puzzle</span>
+          <select name="puzzle" aria-labelledby="collection-pick-label" required>
+            <option value="">Select a puzzle</option>
+            {% for puzzle in choices %}<option value="{{ puzzle.id }}">{{ puzzle.title }} · {{ puzzle.puzzle_type | replace('_', ' ') | title }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit">Add puzzle</button>
+      </form>
+      {% if next_url %}<a class="ghost-link" href="{{ next_url }}">More puzzles</a>{% endif %}
+    {% else %}
+      <p class="muted">No eligible puzzles found.</p>
+    {% endif %}
+  </section>
+
+  <details class="panel">
+    <summary>Delete collection</summary>
+    <form method="post" action="{{ item.url }}/delete" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label><input type="checkbox" name="confirm" value="true" required> Delete this collection and keep its puzzles</label>
+      <button type="submit" class="danger-button">Delete collection</button>
+    </form>
+  </details>
+{% endif %}
+{% endblock %}

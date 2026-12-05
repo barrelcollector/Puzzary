@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 from app.database import Base
 from app.dictionary_queries import dictionary_statement, tag_usage_counts, word_bank_entry_counts
-from app.models import DictionaryDefinition, DictionaryWord, Puzzle, PuzzleTag, WordBank, WordBankWord
+from app.models import DictionaryDefinition, DictionaryWord, Puzzle, PuzzleCollection, PuzzleTag, User, WordBank, WordBankWord
 
 engine = create_engine("sqlite:///:memory:")
 Base.metadata.create_all(engine)
@@ -15,7 +15,11 @@ with Session(engine) as db:
     puzzle = Puzzle(id="query-test", puzzle_type="word_search", title="Test", theme="test", difficulty="easy",
                     print_payload={}, play_payload={}, solution_payload={}, tags=[shared])
     bank = WordBank(name="Test", slug="test", tags=[shared], payload={"mode": "manual"})
-    db.add_all([puzzle, bank])
+    collection = PuzzleCollection(
+        id="query-test-collection", title="Test collection", visibility="restricted",
+        creator=User(display_name="Collection Owner"), tags=[shared],
+    )
+    db.add_all([puzzle, bank, collection])
     for index in range(600):
         unique = PuzzleTag(name=f"Clue {index}", tag_type="Clue", slug=f"clue-{index}")
         word = DictionaryWord(word=f"word{index}", display_text=f"Word {index}", tags=[shared])
@@ -41,13 +45,13 @@ with Session(engine) as db:
     tags = list(db.scalars(select(PuzzleTag)))
     queries.clear()
     usage = tag_usage_counts(db, tags)
-    assert len(queries) == 4, f"Tag usage issued {len(queries)} queries"
+    assert len(queries) == 1, f"Tag usage issued {len(queries)} queries"
     shared = next(t for t in tags if t.name == "Shared")
     unused = next(t for t in tags if t.name == "Unused")
-    assert usage[shared.id] == {"puzzles": 1, "word_banks": 2, "words": 600, "definitions": 600, "total": 1203}
+    assert usage[shared.id] == {"puzzles": 1, "word_banks": 2, "words": 600, "definitions": 600, "collections": 1, "total": 1204}
     assert usage[unused.id]["total"] == 0
     for tag in tags:
-        assert usage[tag.id]["total"] == len(tag.puzzles) + len(tag.word_banks) + len(tag.dictionary_words) + len(tag.dictionary_definitions)
+        assert usage[tag.id]["total"] == len(tag.puzzles) + len(tag.word_banks) + len(tag.dictionary_words) + len(tag.dictionary_definitions) + len(tag.collections)
 with Session(engine) as db:
     queries.clear()
     words = list(db.scalars(dictionary_statement()))
@@ -71,4 +75,4 @@ with Session(engine) as db:
     counts = word_bank_entry_counts(db, banks)
     by_slug = {bank.slug: counts[bank.id] for bank in banks}
     assert by_slug == {"test": 597, "automatic": 599, "empty": 0}, by_slug
-print("PASS: aggregate usage parity, four usage queries, batched dictionary loading, no per-word lazy queries")
+print("PASS: aggregate usage parity, one usage query, batched dictionary loading, no per-word lazy queries")

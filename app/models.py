@@ -15,6 +15,27 @@ puzzle_tag_links = Table(
     Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
 )
 
+collection_tag_links = Table(
+    "collection_tag_links",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+collection_viewer_links = Table(
+    "collection_viewer_links",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+collection_bookmarks = Table(
+    "collection_bookmarks",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
 
 word_bank_tag_links = Table(
     "word_bank_tag_links",
@@ -456,6 +477,7 @@ class Puzzle(Base):
     group_solves: Mapped[list[GroupSolve]] = relationship(cascade="all, delete-orphan")
     guest_links: Mapped[list[PuzzleGuestLink]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
     series_entries: Mapped[list[PuzzleSeriesEntry]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
+    collection_entries: Mapped[list[PuzzleCollectionEntry]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
     notifications: Mapped[list[PuzzleNotification]] = relationship(
         back_populates="puzzle", cascade="all, delete-orphan"
     )
@@ -577,6 +599,42 @@ class PushDelivery(Base):
 
     notification: Mapped[PuzzleNotification] = relationship(back_populates="deliveries")
     subscription: Mapped[PushSubscription] = relationship(back_populates="deliveries")
+
+
+class PuzzleCollection(Base):
+    __tablename__ = "puzzle_collections"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    visibility: Mapped[str] = mapped_column(String(16), index=True)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    cover_image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __mapper_args__ = {"version_id_col": revision}
+    creator: Mapped[User] = relationship()
+    tags: Mapped[list[PuzzleTag]] = relationship(secondary=collection_tag_links, back_populates="collections", order_by="PuzzleTag.name")
+    viewers: Mapped[list[User]] = relationship(secondary=collection_viewer_links, order_by="User.display_name")
+    bookmarked_by: Mapped[list[User]] = relationship(secondary=collection_bookmarks)
+    entries: Mapped[list[PuzzleCollectionEntry]] = relationship(
+        back_populates="collection", cascade="all, delete-orphan",
+        order_by="(PuzzleCollectionEntry.position, PuzzleCollectionEntry.id)",
+    )
+
+
+class PuzzleCollectionEntry(Base):
+    __tablename__ = "puzzle_collection_entries"
+    __table_args__ = (UniqueConstraint("collection_id", "puzzle_id", name="uq_puzzle_collection_puzzle"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    collection_id: Mapped[str] = mapped_column(ForeignKey("puzzle_collections.id", ondelete="CASCADE"), index=True)
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+
+    collection: Mapped[PuzzleCollection] = relationship(back_populates="entries")
+    puzzle: Mapped[Puzzle] = relationship(back_populates="collection_entries")
 
 
 class PuzzleSeries(Base):
@@ -921,6 +979,7 @@ class PuzzleTag(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     puzzles: Mapped[list[Puzzle]] = relationship(secondary=puzzle_tag_links, back_populates="tags")
+    collections: Mapped[list[PuzzleCollection]] = relationship(secondary=collection_tag_links, back_populates="tags")
     word_banks: Mapped[list[WordBank]] = relationship(secondary=word_bank_tag_links, back_populates="tags")
     dictionary_words: Mapped[list[DictionaryWord]] = relationship(secondary=dictionary_word_tag_links, back_populates="tags")
     dictionary_definitions: Mapped[list[DictionaryDefinition]] = relationship(

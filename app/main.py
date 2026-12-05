@@ -35,6 +35,7 @@ from qrcode.image.svg import SvgPathImage
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, FileSystemLoader, TemplateNotFound
@@ -134,6 +135,7 @@ from app.plugin_settings import (
     save_plugin_settings,
     validate_plugin_settings,
 )
+from app import puzzle_collections as collections
 from app.user_activity import account_activity, progress_states
 from app.library_thumbnails import MAX_ARTWORK_BYTES, embedded_artwork, thumbnail, thumbnail_version
 from app.permissions import (
@@ -2687,6 +2689,8 @@ def query_without(request: Request, param: str, value: str | None = None) -> str
 
 
 def safe_library_return_to(value: str) -> str:
+    if re.fullmatch(r"/collections/[a-f0-9]{24}", value):
+        return value
     if not value.startswith("/library"):
         return "/library"
     if "://" in value or value.startswith("//"):
@@ -2697,7 +2701,7 @@ def safe_library_return_to(value: str) -> str:
 def safe_return_to(value: str, default: str = "/library") -> str:
     if not value or "://" in value or value.startswith("//"):
         return default
-    allowed_prefixes = ("/library", "/puzzles/", "/groups", "/generate", "/admin", "/account")
+    allowed_prefixes = ("/library", "/puzzles/", "/groups", "/generate", "/admin", "/account", "/collections")
     if not value.startswith(allowed_prefixes):
         return default
     return value
@@ -6523,6 +6527,322 @@ def library(request: Request, db: Session = Depends(get_db)):
         },
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+
+COLLECTION_HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def render_collection(request, template, user, **context):
+    return templates.TemplateResponse(
+        request, template, {"current_user": user, "csrf": native_auth.csrf_token(request), **context},
+        headers=COLLECTION_HEADERS,
+    )
+
+
+def authorized_collection_token(request: Request, db: Session) -> User:
+    user = api_user_from_token(request, db)
+    if user is None:
+        raise HTTPException(401, "API token required")
+    require_permission(user, "api.use")
+    require_permission(user, "library.view")
+    return user
+
+
+def collection_api_user(
+    request: Request, db: Session = Depends(get_db),
+    bearer: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+    api_token: str | None = Depends(APIKeyHeader(name="X-Puzzary-API-Token", auto_error=False)),
+) -> User:
+    if bearer is None and api_token is None:
+        raise HTTPException(401, "API token required")
+    return authorized_collection_token(request, db)
+
+
+def collection_detail(db, request, user, item):
+    visible = collections.eligible_entries(db, item, user, library_metadata(db))
+    puzzles = [puzzle for _, puzzle in visible]
+    previews = library_previews(db, request, user, puzzles)
+    playable = [puzzle for puzzle in puzzles if can_view(user, puzzle, play=True) and previews[puzzle.id]["kind"] != "locked"]
+    progress = progress_states(db, user, playable, include_unplayed_totals=False)
+    url = f"/collections/{item.id}"
+    entries = []
+    for entry, puzzle in visible:
+        module = get_puzzle_type(puzzle.puzzle_type)
+        entries.append({
+            "entry_id": entry.id, "puzzle_id": puzzle.id, "title": puzzle.title,
+            "puzzle_type": puzzle.puzzle_type, "type_label": module.label,
+            "preview": previews[puzzle.id], "progress": progress.get(puzzle.id),
+            "play_url": f"/puzzles/{puzzle.id}?return_to={quote(url, safe='')}" if puzzle.id in progress else None,
+        })
+    next_entry = next((entry for status in ("in_progress", "not_started") for entry in entries
+                       if entry["progress"] and entry["progress"]["status"] == status), None)
+    summary = collections.summary(item, collections.has_cover(db, item))
+    return summary | {
+        "entries": entries,
+        "bookmarked": collections.is_bookmarked(db, item, user),
+        "completed": sum(state["status"] == "completed" for state in progress.values()),
+        "playable_count": len(playable), "next_entry": next_entry,
+    }
+
+
+def collection_manager_detail(db, user, item):
+    visible = {entry.id: puzzle for entry, puzzle in collections.eligible_entries(db, item, user, library_metadata(db))}
+    return collections.summary(item, collections.has_cover(db, item)) | {
+        "viewers": [viewer.display_name for viewer in item.viewers if viewer.is_active],
+        "entries": [
+            {"entry_id": entry.id, "title": visible[entry.id].title, "puzzle_id": visible[entry.id].id}
+            if entry.id in visible else {"entry_id": entry.id, "title": None, "puzzle_id": None}
+            for entry in item.entries
+        ],
+    }
+
+
+@app.get("/collections", response_class=HTMLResponse)
+def collection_library(request: Request, q: str = "", tag: str = "", scope: collections.CollectionFilter = "discover",
+                       offset: int = 0, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    q, tag = q.strip()[:160], tag.strip()[:80]
+    items, more = collections.list_collections(db, user, q=q, tag=tag, scope=scope, offset=max(offset, 0))
+    parameters = {"q": q, "tag": tag, "scope": scope, "offset": max(offset, 0) + collections.PAGE_SIZE}
+    return render_collection(request, "collections.html", user, items=items, q=q, tag=tag, scope=scope,
+                             next_url=f"/collections?{urlencode(parameters)}" if more else None,
+                             can_create=collections.can_create(user))
+
+
+@app.get("/collections/new", response_class=HTMLResponse)
+def new_collection_page(request: Request, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if not collections.can_create(user):
+        raise HTTPException(403, "Puzzle metadata permission required")
+    return render_collection(request, "collection_edit.html", user, item=None,
+                             tags=db.scalars(select(PuzzleTag).order_by(PuzzleTag.name)).all())
+
+
+@app.get("/collections/{collection_id}", response_class=HTMLResponse)
+def collection_page(collection_id: str, request: Request, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id)
+    return render_collection(request, "collection.html", user, item=collection_detail(db, request, user, item),
+                             can_manage=collections.can_manage(user, item))
+
+
+@app.get("/collections/{collection_id}/cover")
+def collection_cover(collection_id: str, request: Request, db: Session = Depends(get_db)):
+    user = authorized_collection_token(request, db) if api_token_from_request(request) else current_user(request, db)
+    if user is None or not user.can("library.view"):
+        raise HTTPException(404, "Cover not found", headers=COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id)
+    if item.cover_image is None:
+        raise HTTPException(404, "Cover not found", headers=COLLECTION_HEADERS)
+    return Response(item.cover_image, media_type="image/webp",
+                    headers=COLLECTION_HEADERS | {"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/collections/{collection_id}/edit", response_class=HTMLResponse)
+def edit_collection_page(collection_id: str, request: Request, q: str = "", offset: int = 0,
+                         db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    q, offset = q.strip()[:160], max(offset, 0)
+    choices, more = collections.puzzle_choices(db, item, q, offset)
+    next_query = urlencode({"q": q, "offset": offset + collections.PAGE_SIZE})
+    return render_collection(
+        request, "collection_edit.html", user, item=collection_manager_detail(db, user, item), q=q,
+        tags=db.scalars(select(PuzzleTag).order_by(PuzzleTag.name)).all(), choices=choices,
+        next_url=f"/collections/{item.id}/edit?{next_query}#add-puzzle" if more else None,
+    )
+
+
+def collection_form_settings(
+    title: str = Form(..., max_length=160), description: str = Form("", max_length=2000),
+    visibility: collections.Visibility = Form("restricted"), tag_ids: list[int] = Form(default_factory=list),
+    viewers: str = Form("", max_length=9000),
+):
+    try:
+        return collections.CollectionSettings(
+            title=title, description=description, visibility=visibility,
+            tag_ids=tag_ids, viewers=viewers.splitlines() if visibility == "restricted" else [],
+        )
+    except ValidationError as error:
+        raise WebFormError("Check the name, tags, and viewer list before saving.") from error
+
+
+def collection_form_user(request, db, csrf):
+    user = require_web_user(request, db)
+    if not isinstance(user, RedirectResponse):
+        native_auth.require_csrf(request, csrf)
+    return user
+
+
+@app.post("/collections")
+@app.post("/collections/{collection_id}/edit")
+def save_collection(request: Request, collection_id: str = "", csrf: str = Form(""),
+                    settings: collections.CollectionSettings = Depends(collection_form_settings),
+                    db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True) if collection_id else None
+    item = collections.collection_settings(db, user, settings, item)
+    return RedirectResponse(f"/collections/{item.id}/edit", 303)
+
+
+@app.post("/collections/{collection_id}/entries")
+def change_collection_entry(collection_id: str, request: Request, csrf: str = Form(""),
+                            action: Literal["add", "up", "down", "remove"] = Form(...),
+                            puzzle: str = Form("", max_length=26), entry_id: int = Form(0),
+                            db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, puzzle if action == "add" else entry_id, action)
+    return RedirectResponse(f"/collections/{item.id}/edit#entries", 303)
+
+
+@app.post("/collections/{collection_id}/cover")
+def change_collection_cover(collection_id: str, request: Request, csrf: str = Form(""),
+                            action: Literal["upload", "remove"] = Form(...), image: UploadFile | None = File(None),
+                            db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if action == "upload" and image is None:
+        raise WebFormError("Choose a cover image.", field="image")
+    collections.set_cover(db, user, item, image if action == "upload" else None)
+    return RedirectResponse(f"/collections/{item.id}/edit#cover", 303)
+
+
+@app.post("/collections/{collection_id}/delete")
+def delete_collection_page(collection_id: str, request: Request, csrf: str = Form(""),
+                           confirm: bool = Form(False), db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if not confirm:
+        raise WebFormError("Confirm that you want to delete this collection.", field="confirm")
+    collections.remove_collection(db, user, item)
+    return RedirectResponse("/collections?scope=managed", 303)
+
+
+@app.post("/collections/{collection_id}/bookmark")
+def collection_bookmark_page(collection_id: str, request: Request, csrf: str = Form(""),
+                             saved: bool = Form(...), db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id)
+    collections.set_bookmark(db, item, user, saved)
+    return RedirectResponse(f"/collections/{item.id}", 303)
+
+
+@app.get("/api/collections", tags=["Collections"])
+def api_collections(response: Response, q: str = "", tag: str = "", scope: collections.CollectionFilter = "discover",
+                    offset: int = 0, user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Discover public collections or browse the caller's bookmarks and managed collections."""
+    response.headers.update(COLLECTION_HEADERS)
+    offset = max(offset, 0)
+    items, more = collections.list_collections(db, user, q=q.strip()[:160], tag=tag.strip()[:80], scope=scope, offset=offset)
+    return {"items": items, "next_offset": offset + collections.PAGE_SIZE if more else None}
+
+
+@app.get("/api/collections/{collection_id}", tags=["Collections"])
+def api_collection(collection_id: str, request: Request, response: Response,
+                   user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Read eligible collection entries and the caller's progress."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id)
+    return collection_detail(db, request, user, item)
+
+
+@app.get("/api/collections/{collection_id}/edit", tags=["Collections"])
+def api_collection_editor(collection_id: str, response: Response, q: str = "", offset: int = 0,
+                          user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Read management settings and search for eligible puzzles to add."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    offset = max(offset, 0)
+    choices, more = collections.puzzle_choices(db, item, q.strip()[:160], offset)
+    return collection_manager_detail(db, user, item) | {
+        "choices": choices, "next_offset": offset + collections.PAGE_SIZE if more else None,
+    }
+
+
+@app.post("/api/collections", status_code=201, tags=["Collections"])
+def api_create_collection(settings: collections.CollectionSettings, response: Response,
+                          user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Create a named collection owned by the caller."""
+    response.headers.update(COLLECTION_HEADERS)
+    return collection_manager_detail(db, user, collections.collection_settings(db, user, settings))
+
+
+@app.put("/api/collections/{collection_id}", tags=["Collections"])
+def api_save_collection(collection_id: str, settings: collections.CollectionSettings, response: Response,
+                        user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Replace collection settings, tags, and restricted viewer grants."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    return collection_manager_detail(db, user, collections.collection_settings(db, user, settings, item))
+
+
+@app.post("/api/collections/{collection_id}/entries", status_code=204, tags=["Collections"])
+def api_add_collection_entry(collection_id: str, entry: collections.CollectionEntryInput,
+                             user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Append a puzzle to a collection."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, entry.puzzle_id, "add")
+    return Response(status_code=204)
+
+
+@app.patch("/api/collections/{collection_id}/entries/{entry_id}", status_code=204, tags=["Collections"])
+def api_change_collection_entry(collection_id: str, entry_id: int, edit: collections.CollectionEntryEdit,
+                                user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Move a collection entry up or down, or remove it."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, entry_id, edit.action)
+    return Response(status_code=204)
+
+
+@app.put("/api/collections/{collection_id}/cover", status_code=204, tags=["Collections"])
+@app.delete("/api/collections/{collection_id}/cover", status_code=204, tags=["Collections"])
+def api_update_collection_cover(collection_id: str, request: Request, image: UploadFile | None = File(None),
+                                user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Set a collection cover from an image upload or remove it."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if request.method == "PUT" and image is None:
+        raise WebFormError("Choose a cover image.", field="image")
+    collections.set_cover(db, user, item, image if request.method == "PUT" else None)
+    return Response(status_code=204)
+
+
+@app.put("/api/collections/{collection_id}/bookmark", status_code=204, tags=["Collections"])
+@app.delete("/api/collections/{collection_id}/bookmark", status_code=204, tags=["Collections"])
+def api_collection_bookmark(collection_id: str, request: Request, user: User = Depends(collection_api_user),
+                            db: Session = Depends(get_db)):
+    """Set or remove the caller's bookmark."""
+    item = collections.collection_for(db, user, collection_id)
+    collections.set_bookmark(db, item, user, request.method == "PUT")
+    return Response(status_code=204)
+
+
+@app.delete("/api/collections/{collection_id}", status_code=204, tags=["Collections"])
+def api_delete_collection(collection_id: str, user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Delete a collection and its memberships while preserving the puzzles."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.remove_collection(db, user, item)
+    return Response(status_code=204)
+
 
 
 @app.get("/puzzles/{puzzle_id}/thumbnail")

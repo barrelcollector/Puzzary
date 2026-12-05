@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }} · {{ instance_name }}{% endblock %}
+{% block scripts %}<script src="/static/library-previews.js" defer></script>{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="action-row">
+    <a class="ghost-link" href="/collections">All collections</a>
+    {% if can_manage %}<a class="ghost-link" href="{{ item.url }}/edit">Edit collection</a>{% endif %}
+    <form method="post" action="{{ item.url }}/bookmark" data-web-form>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="saved" value="{{ 'false' if item.bookmarked else 'true' }}">
+      <button type="submit" class="ghost-button">{{ "Remove bookmark" if item.bookmarked else "Bookmark" }}</button>
+    </form>
+  </div>
+  <h1>{{ item.title }}</h1>
+  {% if item.cover_url %}<img class="collection-cover" src="{{ item.cover_url }}" alt="" decoding="async">{% endif %}
+  {% if item.description %}<p class="collection-description">{{ item.description }}</p>{% endif %}
+  <p class="muted">{{ item.owner }} · {{ item.visibility | title }}</p>
+  {% if item.tags %}
+    <nav class="action-row" aria-label="Collection tags">
+      {% for tag in item.tags %}<a class="ghost-link" href="/collections?tag={{ tag.slug | urlencode }}">{{ tag.name }}</a>{% endfor %}
+    </nav>
+  {% endif %}
+  {% if item.playable_count %}
+    <p>{{ item.completed }} of {{ item.playable_count }} completed</p>
+  {% endif %}
+  {% if item.next_entry %}
+    <a class="button-link" href="{{ item.next_entry.play_url }}">{{ "Continue" if item.completed or item.next_entry.progress.status == "in_progress" else "Start playing" }}</a>
+  {% endif %}
+</section>
+{% if item.entries %}
+  <div class="puzzle-card-grid">
+    {% for entry in item.entries %}
+      {% set preview = entry.preview %}
+      {% set answers = {} %}
+      <article class="puzzle-card">
+        {% include "library_preview.html" %}
+        <div class="puzzle-card-body">
+          <p class="muted">{{ entry.type_label }}</p>
+          <h2>{{ entry.title }}</h2>
+          {% if entry.progress %}
+            {% set progress = entry.progress %}
+            <span class="library-progress-status status-{{ progress.status }}">{{ "Completed" if progress.status == "completed" else "In progress" if progress.status == "in_progress" else "Not started" }}</span>
+            {% if progress.status == "in_progress" and progress.total > 0 %}
+              <span>{{ progress.found }} / {{ progress.total }}</span>
+              <progress class="puzzle-card-progress" value="{{ progress.found }}" max="{{ progress.total }}" aria-label="Progress for {{ entry.title }}"></progress>
+            {% endif %}
+            {% set action = "Play again" if progress.status == "completed" else "Continue" if progress.status == "in_progress" else "Play" %}
+            <a href="{{ entry.play_url }}" aria-label="{{ action }} {{ entry.title }}">{{ action }}</a>
+          {% elif preview.kind == "locked" %}
+            <p class="muted">{{ preview.meta }}</p>
+          {% endif %}
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="panel muted">There are no available puzzles in this collection.</p>
+{% endif %}
+{% endblock %}
