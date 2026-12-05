@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Collections · {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="action-row">
+    <h1>Puzzle collections</h1>
+    {% if can_create %}<a class="button-link" href="/collections/new">New collection</a>{% endif %}
+  </div>
+  <nav class="action-row" aria-label="Collection views">
+    <a class="ghost-link" href="/collections" {% if scope == "discover" %}aria-current="page"{% endif %}>Discover</a>
+    <a class="ghost-link" href="/collections?scope=shared" {% if scope == "shared" %}aria-current="page"{% endif %}>Shared with me</a>
+    <a class="ghost-link" href="/collections?scope=bookmarked" {% if scope == "bookmarked" %}aria-current="page"{% endif %}>Bookmarked</a>
+    <a class="ghost-link" href="/collections?scope=managed" {% if scope == "managed" %}aria-current="page"{% endif %}>Managed</a>
+  </nav>
+</section>
+<form method="get" action="/collections" class="panel">
+  <input type="hidden" name="scope" value="{{ scope }}">
+  {% if tag %}<input type="hidden" name="tag" value="{{ tag }}">{% endif %}
+  <label>Search collections <input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Name, description, or tag"></label>
+  <div class="action-row">
+    <button type="submit">Search</button>
+    {% if tag %}<a class="ghost-link" href="/collections?scope={{ scope }}&amp;q={{ q | urlencode }}">Clear tag filter</a>{% endif %}
+  </div>
+</form>
+{% if items %}
+  <div class="puzzle-card-grid">
+    {% for item in items %}
+      <article class="panel">
+        {% if item.cover_url %}<img class="collection-cover" src="{{ item.cover_url }}" alt="" loading="lazy" decoding="async">{% endif %}
+        <h2><a href="{{ item.url }}">{{ item.title }}</a></h2>
+        {% if item.description %}<p class="collection-description">{{ item.description }}</p>{% endif %}
+        <p class="muted">{{ item.owner }} · {{ item.visibility | title }}</p>
+        {% if item.tags %}
+          <nav class="action-row" aria-label="Collection tags">
+            {% for tag in item.tags %}<a class="ghost-link" href="/collections?scope={{ scope }}&amp;tag={{ tag.slug | urlencode }}">{{ tag.name }}</a>{% endfor %}
+          </nav>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="panel muted">No collections found.</p>
+{% endif %}
+{% if next_url %}<p><a class="ghost-link" href="{{ next_url }}">Next page</a></p>{% endif %}
+{% endblock %}

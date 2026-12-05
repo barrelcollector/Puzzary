@@ -8,11 +8,13 @@
     <label>Guest display name <input name="name" maxlength="80" autocomplete="nickname" required></label>
     {% if password_protected %}<label>Session password <input name="password" type="password" maxlength="128" autocomplete="current-password" required></label>{% endif %}
     {% if puzzle_password_protected %}<label>Puzzle access password <input name="puzzle_password" type="password" maxlength="128" autocomplete="current-password" required><small class="muted">This is separate from the Group Solve session password.</small></label>{% endif %}
-    <label><input name="spectator" type="checkbox"> Join as a read-only spectator</label>
+    {% if group.allow_spectators %}
+    <label><input name="spectator" type="checkbox"{% if request.query_params.get('spectator') == '1' %} checked{% endif %}> Join as a read-only spectator</label>
+    {% endif %}
     <button type="submit">Join as guest</button>
     <p id="guest-message" role="status" aria-live="polite"></p>
   </form>
-  <a href="/login?return_to={{ request.url.path | urlencode }}%3Fgroup%3D{{ group.id }}">Sign in instead</a>
+  <a href="/login?return_to={{ (request.url.path ~ '?' ~ request.url.query) | urlencode }}">Sign in instead</a>
 </section>
-<script src="/static/group-guest-join.js?v=3"></script>
+<script src="/static/group-guest-join.js?v=4"></script>
 {% endblock %}

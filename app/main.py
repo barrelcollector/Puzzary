@@ -35,6 +35,7 @@ from qrcode.image.svg import SvgPathImage
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, FileSystemLoader, TemplateNotFound
@@ -50,11 +51,13 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload, with_expression
 
+from app import backup_admin
 from app.content import THEMES
 from app.transport import load_transport_config
 from app.clues import properties_with_clues, stored_definition_clues
 from app.activity_events import event_summary, record_progress_transition, record_puzzle_event
 from app.database import SessionLocal, get_db
+from app import puzzle_revisions as revisions
 from app.dictionary_imports import ImportedWord, fetch_dictionary_source, parse_imported_words
 from app.dictionary_queries import (
     admin_bank_entry_page, dashboard_dictionary_review, dictionary_statement, tag_relationship_page, tag_usage_counts,
@@ -82,6 +85,7 @@ from app.models import (
     PuzzleThumbnail,
     PuzzlePhoto,
     PuzzleProgress,
+    PuzzleRevision,
     PublishedIssue,
     PuzzleTag,
     PuzzleFeedToken,
@@ -132,6 +136,7 @@ from app.plugin_settings import (
     save_plugin_settings,
     validate_plugin_settings,
 )
+from app import puzzle_collections as collections
 from app.user_activity import account_activity, progress_states
 from app.library_thumbnails import MAX_ARTWORK_BYTES, embedded_artwork, thumbnail, thumbnail_version
 from app.permissions import (
@@ -154,6 +159,7 @@ from app.schemas import (
     PuzzleActivityCreate,
     PuzzleAttemptResponse,
     PuzzleGenerateRequest,
+    PuzzleRevisionRestore,
     PuzzleProgressResponse,
     PuzzleProgressUpdate,
     OfflineProgressSync,
@@ -296,6 +302,7 @@ from app.permission_admin import router as permission_router
 app.include_router(permission_router)
 app.include_router(native_auth.router)
 app.include_router(core_updates.router)
+app.include_router(backup_admin.router)
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
 for plugin in list_puzzle_types():
@@ -435,10 +442,14 @@ async def startup() -> None:
     app.state.notification_task = asyncio.create_task(puzzle_notifications.notification_loop())
     app.state.registration_cleanup_task = asyncio.create_task(registration_cleanup_loop())
     app.state.core_update_task = asyncio.create_task(core_updates.check_loop())
+    app.state.backup_task = asyncio.create_task(backup_admin.backup_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    backup_task = getattr(app.state, "backup_task", None)
+    if backup_task is not None:
+        backup_task.cancel()
     update_task = getattr(app.state, "core_update_task", None)
     if update_task is not None:
         update_task.cancel()
@@ -1797,6 +1808,8 @@ def serialize_puzzle(puzzle: Puzzle, db: Session | None = None) -> PuzzleSummary
     private_keys = plugin.private_metadata_keys if plugin else ()
     return PuzzleSummary(
         id=puzzle.id,
+        puzzle_revision=puzzle.revision_number,
+        play_version=puzzle.play_version,
         puzzle_type=puzzle.puzzle_type,
         title=puzzle.title,
         theme=puzzle.theme,
@@ -2682,6 +2695,8 @@ def query_without(request: Request, param: str, value: str | None = None) -> str
 
 
 def safe_library_return_to(value: str) -> str:
+    if re.fullmatch(r"/collections/[a-f0-9]{24}", value):
+        return value
     if not value.startswith("/library"):
         return "/library"
     if "://" in value or value.startswith("//"):
@@ -2692,7 +2707,7 @@ def safe_library_return_to(value: str) -> str:
 def safe_return_to(value: str, default: str = "/library") -> str:
     if not value or "://" in value or value.startswith("//"):
         return default
-    allowed_prefixes = ("/library", "/puzzles/", "/groups", "/generate", "/admin", "/account")
+    allowed_prefixes = ("/library", "/puzzles/", "/groups", "/generate", "/admin", "/account", "/collections")
     if not value.startswith(allowed_prefixes):
         return default
     return value
@@ -3905,13 +3920,30 @@ def guest_link_user_for_puzzle(
     )
 
 
+def current_play_revision(db, puzzle):
+    number = db.info.get("puzzle_play_revision")
+    return number if number is not None else revisions.ensure_head(db, puzzle)
+
+
+def set_request_play_revision(db, puzzle, request):
+    db.info["puzzle_play_revision"] = revisions.select_play_revision(
+        db, puzzle, request.headers.get("X-Puzzary-Play-Version"), request.headers.get("X-Puzzary-Puzzle-Revision"),
+    )
+
+
 def progress_record_for_user(db: Session, puzzle: Puzzle, user, create: bool = False):
+    revision = current_play_revision(db, puzzle) if create else None
     if getattr(user, "is_guest_link", False):
-        return user.guest_session
+        session = user.guest_session
+        if create:
+            session.revision_number = revision
+        return session
     progress = db.scalar(select(PuzzleProgress).where(PuzzleProgress.puzzle_id == puzzle.id, PuzzleProgress.user_id == user.id))
     if progress is None and create:
         progress = PuzzleProgress(puzzle_id=puzzle.id, user_id=user.id, progress_payload={})
         db.add(progress)
+    if create:
+        progress.revision_number = revision
     return progress
 
 
@@ -3939,11 +3971,14 @@ def puzzle_progress_complete(db: Session, puzzle: Puzzle, user) -> bool:
     return db.scalar(select(PuzzleAttempt.id).where(
         PuzzleAttempt.puzzle_id == puzzle.id,
         PuzzleAttempt.user_id == user.id,
+        PuzzleAttempt.play_version == puzzle.play_version,
         PuzzleAttempt.is_correct == True,  # noqa: E712
     ).limit(1)) is not None
 
 
-def group_puzzle_complete(group, puzzle: Puzzle) -> bool:
+def group_puzzle_complete(db: Session, group, puzzle: Puzzle) -> bool:
+    if not revisions.group_revision_compatible(db, group, puzzle):
+        return False
     state = group.state if group.puzzle_id == puzzle.id else (group.puzzle_states or {}).get(puzzle.id)
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if state is None or plugin is None:
@@ -3971,7 +4006,7 @@ def puzzle_series_contexts(db: Session, puzzle: Puzzle, user, group=None) -> lis
         completed_by_id = {}
         for entry in active:
             shared = group is not None and series.group_progression == "shared"
-            completed_by_id[entry.id] = group_puzzle_complete(group, entry.puzzle) if shared else puzzle_progress_complete(db, entry.puzzle, user)
+            completed_by_id[entry.id] = group_puzzle_complete(db, group, entry.puzzle) if shared else puzzle_progress_complete(db, entry.puzzle, user)
         previous_complete = True
         stages = []
         for entry in ordered:
@@ -4467,6 +4502,7 @@ def api_user_from_token(request: Request, db: Session) -> User | None:
     if user is not None:
         user.api_token_last_used_at = utcnow()
         db.commit()
+        request.state.puzzary_api_authenticated = True
     return user
 
 
@@ -4482,12 +4518,15 @@ def require_api_user(request: Request, db: Session) -> User:
         require_series_access(db, puzzle, user, series_group_for_request(request, db, puzzle))
         return user
     request.state.puzzary_user_id = user.id
+    revisions.set_context(db, user.id, request.headers.get("X-Puzzary-Change-Note"))
     authorize_request(request, db, user)
     route_name = getattr(request.scope.get("route"), "name", "")
     puzzle = request_puzzle(request, db)
     management_bypass = puzzle is not None and route_name in {"api_update_manual_puzzle", "api_export_puzzle"} and can_owned(
         user, "puzzles", "metadata", puzzle.created_by_id
     )
+    if route_name in {"api_puzzle_revisions", "api_puzzle_revision_preview", "api_restore_puzzle_revision"}:
+        return user  # Scoped edit permission was checked by authorize_request.
     if puzzle is not None and not management_bypass:
         require_puzzle_access(request, puzzle)
         require_series_access(db, puzzle, user, series_group_for_request(request, db, puzzle))
@@ -4850,6 +4889,7 @@ def require_web_user(request: Request, db: Session) -> User | RedirectResponse:
         target = safe_return_to(str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""))
         return RedirectResponse(url=f"/login?return_to={quote(target)}", status_code=303)
     request.state.puzzary_user_id = user.id
+    revisions.set_context(db, user.id)
     authorize_request(request, db, user)
     route_name = getattr(request.scope.get("route"), "name", "")
     puzzle = request_puzzle(request, db)
@@ -4879,6 +4919,8 @@ def progress_response(puzzle: Puzzle, user: User, progress: PuzzleProgress | Non
             expected_count=0,
             found_count=0,
             revision=progress_revision(progress),
+            puzzle_revision=puzzle.revision_number,
+            play_version=puzzle.play_version,
         )
     found_count, expected_count = puzzle_type.progress_counter(progress_payload, puzzle.solution_payload)
     return PuzzleProgressResponse(
@@ -4889,13 +4931,15 @@ def progress_response(puzzle: Puzzle, user: User, progress: PuzzleProgress | Non
         expected_count=expected_count,
         found_count=found_count,
         revision=progress_revision(progress),
+        puzzle_revision=puzzle.revision_number,
+        play_version=puzzle.play_version,
     )
 
 
 def progress_revision(progress: PuzzleProgress | None) -> str:
     if progress is None:
         return "none"
-    value = progress.updated_at
+    value = getattr(progress, "updated_at", None)
     timestamp = ""
     if value is not None:
         if value.tzinfo is None:
@@ -4924,6 +4968,8 @@ def offline_puzzle_version(puzzle: Puzzle) -> str:
         "offline_hash_mode": plugin.offline_hash_mode if plugin else "exact",
         "offline_disabled": bool((puzzle.puzzle_metadata or {}).get("offline_disabled")),
     }
+    if puzzle.play_version > 1:
+        public_payload["play_version"] = puzzle.play_version
     return hashlib.sha256(
         json.dumps(public_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
@@ -6489,6 +6535,322 @@ def library(request: Request, db: Session = Depends(get_db)):
     )
 
 
+
+COLLECTION_HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def render_collection(request, template, user, **context):
+    return templates.TemplateResponse(
+        request, template, {"current_user": user, "csrf": native_auth.csrf_token(request), **context},
+        headers=COLLECTION_HEADERS,
+    )
+
+
+def authorized_collection_token(request: Request, db: Session) -> User:
+    user = api_user_from_token(request, db)
+    if user is None:
+        raise HTTPException(401, "API token required")
+    require_permission(user, "api.use")
+    require_permission(user, "library.view")
+    return user
+
+
+def collection_api_user(
+    request: Request, db: Session = Depends(get_db),
+    bearer: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+    api_token: str | None = Depends(APIKeyHeader(name="X-Puzzary-API-Token", auto_error=False)),
+) -> User:
+    if bearer is None and api_token is None:
+        raise HTTPException(401, "API token required")
+    return authorized_collection_token(request, db)
+
+
+def collection_detail(db, request, user, item):
+    visible = collections.eligible_entries(db, item, user, library_metadata(db))
+    puzzles = [puzzle for _, puzzle in visible]
+    previews = library_previews(db, request, user, puzzles)
+    playable = [puzzle for puzzle in puzzles if can_view(user, puzzle, play=True) and previews[puzzle.id]["kind"] != "locked"]
+    progress = progress_states(db, user, playable, include_unplayed_totals=False)
+    url = f"/collections/{item.id}"
+    entries = []
+    for entry, puzzle in visible:
+        module = get_puzzle_type(puzzle.puzzle_type)
+        entries.append({
+            "entry_id": entry.id, "puzzle_id": puzzle.id, "title": puzzle.title,
+            "puzzle_type": puzzle.puzzle_type, "type_label": module.label,
+            "preview": previews[puzzle.id], "progress": progress.get(puzzle.id),
+            "play_url": f"/puzzles/{puzzle.id}?return_to={quote(url, safe='')}" if puzzle.id in progress else None,
+        })
+    next_entry = next((entry for status in ("in_progress", "not_started") for entry in entries
+                       if entry["progress"] and entry["progress"]["status"] == status), None)
+    summary = collections.summary(item, collections.has_cover(db, item))
+    return summary | {
+        "entries": entries,
+        "bookmarked": collections.is_bookmarked(db, item, user),
+        "completed": sum(state["status"] == "completed" for state in progress.values()),
+        "playable_count": len(playable), "next_entry": next_entry,
+    }
+
+
+def collection_manager_detail(db, user, item):
+    visible = {entry.id: puzzle for entry, puzzle in collections.eligible_entries(db, item, user, library_metadata(db))}
+    return collections.summary(item, collections.has_cover(db, item)) | {
+        "viewers": [viewer.display_name for viewer in item.viewers if viewer.is_active],
+        "entries": [
+            {"entry_id": entry.id, "title": visible[entry.id].title, "puzzle_id": visible[entry.id].id}
+            if entry.id in visible else {"entry_id": entry.id, "title": None, "puzzle_id": None}
+            for entry in item.entries
+        ],
+    }
+
+
+@app.get("/collections", response_class=HTMLResponse)
+def collection_library(request: Request, q: str = "", tag: str = "", scope: collections.CollectionFilter = "discover",
+                       offset: int = 0, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    q, tag = q.strip()[:160], tag.strip()[:80]
+    items, more = collections.list_collections(db, user, q=q, tag=tag, scope=scope, offset=max(offset, 0))
+    parameters = {"q": q, "tag": tag, "scope": scope, "offset": max(offset, 0) + collections.PAGE_SIZE}
+    return render_collection(request, "collections.html", user, items=items, q=q, tag=tag, scope=scope,
+                             next_url=f"/collections?{urlencode(parameters)}" if more else None,
+                             can_create=collections.can_create(user))
+
+
+@app.get("/collections/new", response_class=HTMLResponse)
+def new_collection_page(request: Request, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if not collections.can_create(user):
+        raise HTTPException(403, "Puzzle metadata permission required")
+    return render_collection(request, "collection_edit.html", user, item=None,
+                             tags=db.scalars(select(PuzzleTag).order_by(PuzzleTag.name)).all())
+
+
+@app.get("/collections/{collection_id}", response_class=HTMLResponse)
+def collection_page(collection_id: str, request: Request, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id)
+    return render_collection(request, "collection.html", user, item=collection_detail(db, request, user, item),
+                             can_manage=collections.can_manage(user, item))
+
+
+@app.get("/collections/{collection_id}/cover")
+def collection_cover(collection_id: str, request: Request, db: Session = Depends(get_db)):
+    user = authorized_collection_token(request, db) if api_token_from_request(request) else current_user(request, db)
+    if user is None or not user.can("library.view"):
+        raise HTTPException(404, "Cover not found", headers=COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id)
+    if item.cover_image is None:
+        raise HTTPException(404, "Cover not found", headers=COLLECTION_HEADERS)
+    return Response(item.cover_image, media_type="image/webp",
+                    headers=COLLECTION_HEADERS | {"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/collections/{collection_id}/edit", response_class=HTMLResponse)
+def edit_collection_page(collection_id: str, request: Request, q: str = "", offset: int = 0,
+                         db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    q, offset = q.strip()[:160], max(offset, 0)
+    choices, more = collections.puzzle_choices(db, item, q, offset)
+    next_query = urlencode({"q": q, "offset": offset + collections.PAGE_SIZE})
+    return render_collection(
+        request, "collection_edit.html", user, item=collection_manager_detail(db, user, item), q=q,
+        tags=db.scalars(select(PuzzleTag).order_by(PuzzleTag.name)).all(), choices=choices,
+        next_url=f"/collections/{item.id}/edit?{next_query}#add-puzzle" if more else None,
+    )
+
+
+def collection_form_settings(
+    title: str = Form(..., max_length=160), description: str = Form("", max_length=2000),
+    visibility: collections.Visibility = Form("restricted"), tag_ids: list[int] = Form(default_factory=list),
+    viewers: str = Form("", max_length=9000),
+):
+    try:
+        return collections.CollectionSettings(
+            title=title, description=description, visibility=visibility,
+            tag_ids=tag_ids, viewers=viewers.splitlines() if visibility == "restricted" else [],
+        )
+    except ValidationError as error:
+        raise WebFormError("Check the name, tags, and viewer list before saving.") from error
+
+
+def collection_form_user(request, db, csrf):
+    user = require_web_user(request, db)
+    if not isinstance(user, RedirectResponse):
+        native_auth.require_csrf(request, csrf)
+    return user
+
+
+@app.post("/collections")
+@app.post("/collections/{collection_id}/edit")
+def save_collection(request: Request, collection_id: str = "", csrf: str = Form(""),
+                    settings: collections.CollectionSettings = Depends(collection_form_settings),
+                    db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True) if collection_id else None
+    item = collections.collection_settings(db, user, settings, item)
+    return RedirectResponse(f"/collections/{item.id}/edit", 303)
+
+
+@app.post("/collections/{collection_id}/entries")
+def change_collection_entry(collection_id: str, request: Request, csrf: str = Form(""),
+                            action: Literal["add", "up", "down", "remove"] = Form(...),
+                            puzzle: str = Form("", max_length=26), entry_id: int = Form(0),
+                            db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, puzzle if action == "add" else entry_id, action)
+    return RedirectResponse(f"/collections/{item.id}/edit#entries", 303)
+
+
+@app.post("/collections/{collection_id}/cover")
+def change_collection_cover(collection_id: str, request: Request, csrf: str = Form(""),
+                            action: Literal["upload", "remove"] = Form(...), image: UploadFile | None = File(None),
+                            db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if action == "upload" and image is None:
+        raise WebFormError("Choose a cover image.", field="image")
+    collections.set_cover(db, user, item, image if action == "upload" else None)
+    return RedirectResponse(f"/collections/{item.id}/edit#cover", 303)
+
+
+@app.post("/collections/{collection_id}/delete")
+def delete_collection_page(collection_id: str, request: Request, csrf: str = Form(""),
+                           confirm: bool = Form(False), db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if not confirm:
+        raise WebFormError("Confirm that you want to delete this collection.", field="confirm")
+    collections.remove_collection(db, user, item)
+    return RedirectResponse("/collections?scope=managed", 303)
+
+
+@app.post("/collections/{collection_id}/bookmark")
+def collection_bookmark_page(collection_id: str, request: Request, csrf: str = Form(""),
+                             saved: bool = Form(...), db: Session = Depends(get_db)):
+    user = collection_form_user(request, db, csrf)
+    if isinstance(user, RedirectResponse):
+        return user
+    item = collections.collection_for(db, user, collection_id)
+    collections.set_bookmark(db, item, user, saved)
+    return RedirectResponse(f"/collections/{item.id}", 303)
+
+
+@app.get("/api/collections", tags=["Collections"])
+def api_collections(response: Response, q: str = "", tag: str = "", scope: collections.CollectionFilter = "discover",
+                    offset: int = 0, user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Discover public collections or browse collections shared with, bookmarked by, or managed by the caller."""
+    response.headers.update(COLLECTION_HEADERS)
+    offset = max(offset, 0)
+    items, more = collections.list_collections(db, user, q=q.strip()[:160], tag=tag.strip()[:80], scope=scope, offset=offset)
+    return {"items": items, "next_offset": offset + collections.PAGE_SIZE if more else None}
+
+
+@app.get("/api/collections/{collection_id}", tags=["Collections"])
+def api_collection(collection_id: str, request: Request, response: Response,
+                   user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Read eligible collection entries and the caller's progress."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id)
+    return collection_detail(db, request, user, item)
+
+
+@app.get("/api/collections/{collection_id}/edit", tags=["Collections"])
+def api_collection_editor(collection_id: str, response: Response, q: str = "", offset: int = 0,
+                          user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Read management settings and search for eligible puzzles to add."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    offset = max(offset, 0)
+    choices, more = collections.puzzle_choices(db, item, q.strip()[:160], offset)
+    return collection_manager_detail(db, user, item) | {
+        "choices": choices, "next_offset": offset + collections.PAGE_SIZE if more else None,
+    }
+
+
+@app.post("/api/collections", status_code=201, tags=["Collections"])
+def api_create_collection(settings: collections.CollectionSettings, response: Response,
+                          user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Create a named collection owned by the caller."""
+    response.headers.update(COLLECTION_HEADERS)
+    return collection_manager_detail(db, user, collections.collection_settings(db, user, settings))
+
+
+@app.put("/api/collections/{collection_id}", tags=["Collections"])
+def api_save_collection(collection_id: str, settings: collections.CollectionSettings, response: Response,
+                        user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Replace collection settings, tags, and restricted viewer grants."""
+    response.headers.update(COLLECTION_HEADERS)
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    return collection_manager_detail(db, user, collections.collection_settings(db, user, settings, item))
+
+
+@app.post("/api/collections/{collection_id}/entries", status_code=204, tags=["Collections"])
+def api_add_collection_entry(collection_id: str, entry: collections.CollectionEntryInput,
+                             user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Append a puzzle to a collection."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, entry.puzzle_id, "add")
+    return Response(status_code=204)
+
+
+@app.patch("/api/collections/{collection_id}/entries/{entry_id}", status_code=204, tags=["Collections"])
+def api_change_collection_entry(collection_id: str, entry_id: int, edit: collections.CollectionEntryEdit,
+                                user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Move a collection entry up or down, or remove it."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.change_entry(db, user, item, entry_id, edit.action)
+    return Response(status_code=204)
+
+
+@app.put("/api/collections/{collection_id}/cover", status_code=204, tags=["Collections"])
+@app.delete("/api/collections/{collection_id}/cover", status_code=204, tags=["Collections"])
+def api_update_collection_cover(collection_id: str, request: Request, image: UploadFile | None = File(None),
+                                user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Set a collection cover from an image upload or remove it."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    if request.method == "PUT" and image is None:
+        raise WebFormError("Choose a cover image.", field="image")
+    collections.set_cover(db, user, item, image if request.method == "PUT" else None)
+    return Response(status_code=204)
+
+
+@app.put("/api/collections/{collection_id}/bookmark", status_code=204, tags=["Collections"])
+@app.delete("/api/collections/{collection_id}/bookmark", status_code=204, tags=["Collections"])
+def api_collection_bookmark(collection_id: str, request: Request, user: User = Depends(collection_api_user),
+                            db: Session = Depends(get_db)):
+    """Set or remove the caller's bookmark."""
+    item = collections.collection_for(db, user, collection_id)
+    collections.set_bookmark(db, item, user, request.method == "PUT")
+    return Response(status_code=204)
+
+
+@app.delete("/api/collections/{collection_id}", status_code=204, tags=["Collections"])
+def api_delete_collection(collection_id: str, user: User = Depends(collection_api_user), db: Session = Depends(get_db)):
+    """Delete a collection and its memberships while preserving the puzzles."""
+    item = collections.collection_for(db, user, collection_id, manage=True)
+    collections.remove_collection(db, user, item)
+    return Response(status_code=204)
+
+
+
 @app.get("/puzzles/{puzzle_id}/thumbnail")
 def library_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
     user = current_user(request, db) or api_user_from_token(request, db)
@@ -7412,6 +7774,160 @@ def admin_edit_puzzle_page(puzzle_id: str, request: Request, db: Session = Depen
     if puzzle is None:
         raise HTTPException(status_code=404, detail="Puzzle not found")
     return render_admin(request, db, "puzzle_edit", selected_puzzle=puzzle)
+
+
+def revision_header(revision, editor_name):
+    return {
+        "number": revision.number,
+        "state": revision.state,
+        "editor": editor_name,
+        "timestamp": revision.created_at.isoformat(),
+        "note": revision.note,
+        "restored_from": revision.restored_from,
+        "play_version": revision.play_version,
+    }
+
+
+def revision_history(db, puzzle_id, before):
+    query = select(PuzzleRevision, User.display_name).outerjoin(
+        User, User.id == PuzzleRevision.editor_id,
+    ).where(PuzzleRevision.puzzle_id == puzzle_id)
+    if before is not None:
+        query = query.where(PuzzleRevision.number < before)
+    entries = db.execute(query.order_by(PuzzleRevision.number.desc()).limit(31)).all()
+    items = [revision_header(revision, editor) for revision, editor in entries[:30]]
+    return items, items[-1]["number"] if len(entries) > 30 else None
+
+
+def get_puzzle_revision(db, puzzle_id, number):
+    revision = db.get(PuzzleRevision, (puzzle_id, number))
+    if revision is None:
+        raise HTTPException(404, "Puzzle revision not found")
+    return revision
+
+
+def revision_detail(db, puzzle, number, compare):
+    revision = get_puzzle_revision(db, puzzle.id, number)
+    after = revisions.unpack(revision)
+    previous = get_puzzle_revision(db, puzzle.id, compare) if compare is not None else db.scalar(
+        select(PuzzleRevision).where(PuzzleRevision.puzzle_id == puzzle.id, PuzzleRevision.number < number)
+        .order_by(PuzzleRevision.number.desc()).limit(1)
+    )
+    editor = db.get(User, revision.editor_id) if revision.editor_id is not None else None
+    detail = revision_header(revision, editor.display_name if editor else None)
+    head = after if number == puzzle.revision_number else revisions.unpack(
+        get_puzzle_revision(db, puzzle.id, puzzle.revision_number)
+    )
+    detail.update(
+        preview={key: after[key] for key in ("title", "puzzle_type", "theme", "difficulty", "prompt", "hints")},
+        compared_to=previous.number if previous else None,
+        changes=revisions.revision_changes(revisions.unpack(previous), after) if previous else [],
+        changes_gameplay=not revisions.gameplay_compatible(head, after),
+    )
+    return detail, after
+
+
+def can_restore_puzzle(user, puzzle):
+    return puzzle_is_draft(puzzle) or can_owned(user, "puzzles", "publish", puzzle.created_by_id)
+
+
+def render_revision_history(request, db, user, puzzle_id, number=None, compare=None, before=None):
+    puzzle = db.get(Puzzle, puzzle_id)
+    history, next_before = revision_history(db, puzzle_id, before)
+    detail, diagram_uri = None, ""
+    if number is not None:
+        detail, snapshot = revision_detail(db, puzzle, number, compare)
+        kind = snapshot["puzzle_type"]
+        if kind in DIAGRAM_TYPES:
+            preview = extra_preview(kind, snapshot["play_payload"] or {})
+        elif kind in {"crossword", "cross_equations", "sudoku", "word_search", "word_pyramid"}:
+            preview = puzzle_preview(SimpleNamespace(id=puzzle.id, **snapshot), {})
+        else:
+            preview = None
+        if preview:
+            diagram_uri = "data:image/webp;base64," + base64.b64encode(diagram(preview)).decode("ascii")
+    return templates.TemplateResponse(request, "puzzle_revisions.html", {
+        "current_user": user, "puzzle": puzzle, "publication_state": puzzle_publication_state(puzzle),
+        "history": history, "next_before": next_before, "detail": detail, "diagram_uri": diagram_uri,
+        "can_restore": can_restore_puzzle(user, puzzle), "csrf": native_auth.csrf_token(request),
+    }, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/admin/puzzles/{puzzle_id}/revisions")
+def admin_puzzle_revisions(puzzle_id: str, request: Request, before: int | None = None,
+                           db: Session = Depends(get_db)):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    return render_revision_history(request, db, user, puzzle_id, before=before)
+
+
+@app.get("/admin/puzzles/{puzzle_id}/revisions/{number}")
+def admin_puzzle_revision_preview(puzzle_id: str, number: int, request: Request, compare: int | None = None,
+                                  db: Session = Depends(get_db)):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    return render_revision_history(request, db, user, puzzle_id, number, compare)
+
+
+def restore_puzzle_revision(db, user, puzzle_id, number, expected_head, change_note):
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    require_owned(user, "puzzles", "edit", puzzle.created_by_id)
+    if not can_restore_puzzle(user, puzzle):
+        raise HTTPException(403, "Publishing permission is required to restore a non-draft puzzle.")
+    if expected_head != puzzle.revision_number:
+        raise HTTPException(409, "The puzzle was edited. Reopen the revision preview before restoring.")
+    revision = get_puzzle_revision(db, puzzle_id, number)
+    revisions.restore(db, puzzle, revision, user.id, change_note)
+    if not puzzle_is_draft(puzzle):
+        error = manual_puzzle_publish_error(db, puzzle)
+        if error:
+            raise HTTPException(422, f"This revision cannot be used for a published puzzle. {error}")
+    audit(db, user, "puzzle", puzzle_id, "puzzle.revision_restored",
+          {"revision": expected_head}, {"revision": expected_head + 1, "restored_from": number})
+    db.commit()
+    return puzzle.revision_number
+
+
+@app.post("/admin/puzzles/{puzzle_id}/revisions/{number}/restore")
+def admin_restore_puzzle_revision(
+    puzzle_id: str, number: int, request: Request, csrf: str = Form(""),
+    expected_head: int = Form(...), change_note: str = Form(""), db: Session = Depends(get_db),
+):
+    user = require_admin_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    native_auth.require_csrf(request, csrf)
+    head = restore_puzzle_revision(db, user, puzzle_id, number, expected_head, change_note)
+    return RedirectResponse(f"/admin/puzzles/{puzzle_id}/revisions/{head}", status_code=303)
+
+
+@app.get("/api/admin/puzzles/{puzzle_id}/revisions")
+def api_puzzle_revisions(puzzle_id: str, request: Request, before: int | None = None,
+                         db: Session = Depends(get_db)):
+    require_admin_api(request, db)
+    items, next_before = revision_history(db, puzzle_id, before)
+    return JSONResponse({"revisions": items, "next_before": next_before}, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/admin/puzzles/{puzzle_id}/revisions/{number}")
+def api_puzzle_revision_preview(puzzle_id: str, number: int, request: Request, compare: int | None = None,
+                                db: Session = Depends(get_db)):
+    require_admin_api(request, db)
+    detail, _ = revision_detail(db, db.get(Puzzle, puzzle_id), number, compare)
+    return JSONResponse(detail, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/admin/puzzles/{puzzle_id}/revisions/{number}/restore")
+def api_restore_puzzle_revision(
+    puzzle_id: str, number: int, payload: PuzzleRevisionRestore, request: Request, db: Session = Depends(get_db),
+):
+    user = require_admin_api(request, db)
+    if not getattr(request.state, "puzzary_api_authenticated", False):
+        native_auth.require_csrf(request, request.headers.get("X-Puzzary-CSRF", ""))
+    head = restore_puzzle_revision(db, user, puzzle_id, number, payload.expected_head, payload.change_note)
+    return {"revision": head, "restored_from": number}
 
 
 def save_puzzle_thumbnail(db: Session, puzzle_id: str, upload: UploadFile) -> None:
@@ -8840,6 +9356,7 @@ async def admin_update_manual_puzzle(
         raise HTTPException(status_code=404, detail="Puzzle not found")
     try:
         form = await request.form()
+        revisions.set_context(db, user.id, form.get("change_note", ""))
         if editor_mode == "helper":
             payload = build_manual_payload_from_helper(db, puzzle_type, title, theme, difficulty, completion_message, draft, form, visibility, access_password, remove_access_password, publish_at, offline_allowed)
         else:
@@ -9114,6 +9631,7 @@ def admin_update_puzzle_metadata(
     user = require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
+    revisions.set_context(db, user.id, form.get("change_note", ""))
     puzzle = db.get(Puzzle, puzzle_id)
     if puzzle is not None:
         require_owned(user, 'puzzles', 'metadata', puzzle.created_by_id)
@@ -9914,10 +10432,11 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
 
 
 @app.get('/groups/{group_id}')
-def group_invite(group_id: str, db: Session = Depends(get_db)):
+def group_invite(group_id: str, spectator: bool | None = None, db: Session = Depends(get_db)):
     from app.groups import group_for
     group = group_for(db, group_id)
-    return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}', status_code=303)
+    role = f'&spectator={int(spectator)}' if spectator is not None else ''
+    return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}{role}', status_code=303)
 
 
 @app.get("/offline", response_class=HTMLResponse)
@@ -10118,7 +10637,7 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
             raise HTTPException(404, 'Puzzle not found')
         if guests_allowed(db, group):
             try:
-                user = require_group_user(request, db, group)
+                user = require_group_user(request, db, group, spectator=request.query_params.get('spectator') == '1')
             except HTTPException as error:
                 if error.status_code not in {401, 423}:
                     raise
@@ -10179,7 +10698,7 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
         User.registration_source.is_distinct_from(DELETED_USER_SOURCE),
     ).order_by(User.display_name)).all()
     attempts = [] if is_guest else db.scalars(
-        select(PuzzleAttempt).where(PuzzleAttempt.puzzle_id == puzzle_id).order_by(desc(PuzzleAttempt.created_at)).limit(10)
+        select(PuzzleAttempt).where(PuzzleAttempt.puzzle_id == puzzle_id, PuzzleAttempt.play_version == puzzle.play_version).order_by(desc(PuzzleAttempt.created_at)).limit(10)
     ).all()
     photos = [] if is_guest else db.scalars(
         select(PuzzlePhoto).where(PuzzlePhoto.puzzle_id == puzzle_id).order_by(desc(PuzzlePhoto.created_at)).limit(10)
@@ -10198,6 +10717,7 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
         group = group_for(db, group_id)
         if group.puzzle_id != puzzle_id:
             return RedirectResponse(f'/groups/{group.id}', status_code=303)
+        revisions.assert_group_version(db, group, puzzle)
         progress_payload = {}
         progress_answers = {}
     puzzle_template_name = f"puzzle_types/{puzzle.puzzle_type}.html"
@@ -10471,12 +10991,16 @@ def web_attempt_puzzle(
     puzzle_id: str,
     request: Request,
     answer: str = Form(...),
+    play_version: int | None = Form(None),
+    puzzle_revision: int | None = Form(None),
     db: Session = Depends(get_db),
 ):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
     require_web_series_puzzle(request, db, user, puzzle_id)
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    db.info["puzzle_play_revision"] = revisions.select_play_revision(db, puzzle, play_version, puzzle_revision)
     result = submit_puzzle_attempt(puzzle_id, answer, user.id, db)
     celebration = "?celebrate=1" if result.is_correct else ""
     return RedirectResponse(url=f"/puzzles/{puzzle_id}{celebration}", status_code=303)
@@ -10548,11 +11072,16 @@ def web_delete_photo(
 
 
 @app.post("/web/puzzles/{puzzle_id}/reset")
-def web_reset_puzzle(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
+def web_reset_puzzle(
+    puzzle_id: str, request: Request, play_version: int | None = Form(None),
+    puzzle_revision: int | None = Form(None), db: Session = Depends(get_db),
+):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
     require_web_series_puzzle(request, db, user, puzzle_id)
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    db.info["puzzle_play_revision"] = revisions.select_play_revision(db, puzzle, play_version, puzzle_revision)
     reset_user_puzzle(puzzle_id, user.id, db)
     return RedirectResponse(url=f"/puzzles/{puzzle_id}", status_code=303)
 
@@ -12187,6 +12716,7 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=3",
         "/static/puzzle-actions.js?v=4",
+        "/static/puzzle-revision.js?v=1",
         "/static/puzzle-focus.js?v=1",
         "/static/offline-puzzles.js?v=2",
         "/static/brand/puzzary-mark.svg?v=1",
@@ -12218,9 +12748,7 @@ def sync_offline_progress(
     db: Session = Depends(get_db),
 ) -> dict:
     user = require_api_user(request, db)
-    puzzle = db.get(Puzzle, puzzle_id)
-    if puzzle is None:
-        raise HTTPException(404, "Puzzle not found")
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
     eligible, reason = offline_puzzle_eligibility(puzzle, user)
     if not eligible:
         raise HTTPException(410, reason)
@@ -12274,9 +12802,8 @@ def save_progress(
     db: Session = Depends(get_db),
 ) -> PuzzleProgressResponse:
     user = require_api_user(request, db)
-    puzzle = db.get(Puzzle, puzzle_id)
-    if puzzle is None:
-        raise HTTPException(status_code=404, detail="Puzzle not found")
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    set_request_play_revision(db, puzzle, request)
     puzzle_type = get_puzzle_type(puzzle.puzzle_type)
     if puzzle_type is None:
         raise HTTPException(status_code=400, detail="Unsupported puzzle type")
@@ -12303,9 +12830,8 @@ def play_action(
     db: Session = Depends(get_db),
 ) -> dict:
     user = require_api_user(request, db)
-    puzzle = db.get(Puzzle, puzzle_id)
-    if puzzle is None:
-        raise HTTPException(status_code=404, detail="Puzzle not found")
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    set_request_play_revision(db, puzzle, request)
     puzzle_type = get_puzzle_type(puzzle.puzzle_type)
     if puzzle_type is None or puzzle_type.collaboration is None:
         raise HTTPException(status_code=400, detail="This puzzle does not support server-side play actions")
@@ -12363,9 +12889,8 @@ def record_puzzle_activity(
     db: Session = Depends(get_db),
 ) -> dict[str, bool]:
     user = require_api_user(request, db)
-    puzzle = db.get(Puzzle, puzzle_id)
-    if puzzle is None:
-        raise HTTPException(status_code=404, detail="Puzzle not found")
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    set_request_play_revision(db, puzzle, request)
     if getattr(user, "is_guest_link", False):
         return {"recorded": False}
     if payload.kind == "hint" and not puzzle.hints:
@@ -12381,8 +12906,10 @@ def record_puzzle_activity(
 @app.post("/api/puzzles/{puzzle_id}/reset", response_model=PuzzleProgressResponse)
 def reset_progress(puzzle_id: str, request: Request, db: Session = Depends(get_db)) -> PuzzleProgressResponse:
     user = require_api_user(request, db)
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    set_request_play_revision(db, puzzle, request)
     if getattr(user, "is_guest_link", False):
-        puzzle = db.get(Puzzle, puzzle_id)
+        user.guest_session.revision_number = current_play_revision(db, puzzle)
         user.guest_session.progress_payload = {}
         db.commit()
         return progress_response(puzzle, user, user.guest_session)
@@ -12398,12 +12925,11 @@ def submit_attempt(
     db: Session = Depends(get_db),
 ) -> PuzzleAttemptResponse:
     user = require_api_user(request, db)
+    puzzle = revisions.locked_puzzle(db, puzzle_id)
+    set_request_play_revision(db, puzzle, request)
     if getattr(user, "is_guest_link", False):
         if payload.user_id is not None:
             raise HTTPException(403, "Guest links cannot submit for another player")
-        puzzle = db.get(Puzzle, puzzle_id)
-        if puzzle is None:
-            raise HTTPException(404, "Puzzle not found")
         puzzle_type = get_puzzle_type(puzzle.puzzle_type)
         is_correct, expected_count, matched_count = puzzle_type.answer_checker(payload.answer, puzzle.solution_payload)
         return PuzzleAttemptResponse(is_correct=is_correct, message="Correct" if is_correct else "Not yet", expected_count=expected_count, matched_count=matched_count)
@@ -12432,6 +12958,8 @@ def submit_puzzle_attempt(
         PuzzleAttempt(
             puzzle_id=puzzle_id,
             user_id=user_id,
+            revision_number=current_play_revision(db, puzzle),
+            play_version=puzzle.play_version,
             answer=answer,
             is_correct=is_correct,
             attempt_metadata={"matched_count": matched_count, "expected_count": expected_count},
@@ -12489,7 +13017,10 @@ def reset_user_puzzle(puzzle_id: str, user_id: int, db: Session) -> Puzzle:
     progress = db.scalar(select(PuzzleProgress).where(PuzzleProgress.puzzle_id == puzzle_id, PuzzleProgress.user_id == user_id))
     if progress is not None:
         db.delete(progress)
-    attempts = db.scalars(select(PuzzleAttempt).where(PuzzleAttempt.puzzle_id == puzzle_id, PuzzleAttempt.user_id == user_id)).all()
+    attempts = db.scalars(select(PuzzleAttempt).where(
+        PuzzleAttempt.puzzle_id == puzzle_id, PuzzleAttempt.user_id == user_id,
+        PuzzleAttempt.play_version == puzzle.play_version,
+    )).all()
     record_puzzle_event(db, puzzle.id, user_id, "reset", {
         "cleared_progress": progress is not None,
         "cleared_attempts": len(attempts),

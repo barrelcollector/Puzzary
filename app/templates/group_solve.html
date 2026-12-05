@@ -3,6 +3,7 @@
   {% if group_id %}
     <h2>Group Solve <span id="group-code"></span></h2>
     <p id="group-status" role="status">Connecting...</p>
+    <p id="group-roster-counts" class="muted"></p>
     <div id="group-members" class="group-members"></div>
     <div class="group-tools">
       <button type="button" id="group-copy" {% if current_user.is_guest or not current_user.can('groups.invite') %}hidden{% endif %}>Copy invite link</button>
@@ -20,16 +21,28 @@
       <div id="group-contribution-list" class="group-contribution-list" role="list"></div>
       <p id="group-contribution-empty" class="muted">No contributions yet.</p>
     </details>
+    <details id="group-history">
+      <summary>Activity history</summary>
+      <div class="group-tools">
+        <label>Player <select id="group-history-player" aria-label="Player"><option value="">All players</option></select></label>
+        <label>Action type <select id="group-history-kind" aria-label="Action type"><option value="">All action types</option></select></label>
+      </div>
+      <ol id="group-history-list" class="group-history-list" role="list" aria-label="Recent group activity"></ol>
+      <p id="group-history-empty" class="muted">No shared actions yet.</p>
+    </details>
     <details id="group-host" hidden>
       <summary>Session settings</summary>
       <form id="group-settings">
         {% include 'group_options.html' %}
-        <label>Participant limit <input name="participant_limit" type="number" min="0" max="50" value="0"></label>
+        <label>Player limit <input name="participant_limit" type="number" min="0" max="50" value="0"></label>
         <label><input name="approval_required" type="checkbox"> Require host approval</label>
+        <label><input name="allow_spectators" type="checkbox"> Allow spectators</label>
+        <small class="group-public-note">Turning this off removes current and pending spectators. Their accounts can still join as players when joining is open.</small>
         <label><input name="join_locked" type="checkbox"> Lock new joins</label>
         <label><input name="edits_paused" type="checkbox"> Pause shared edits</label>
+        <label><input name="moderator_undo" type="checkbox"> Let host and admins undo other players’ moves</label>
         <label><input name="public_lobby" type="checkbox"> List in Public Group Solve Lobby</label>
-        <small class="group-public-note">Public listings show the puzzle, host display name, player count, capacity and access status to anyone. They never show the session code, progress or password.</small>
+        <small class="group-public-note">Public listings show the puzzle, host display name, player and spectator counts, capacity and access status to anyone. They never show the session code, progress or password.</small>
         {% if not current_user.is_guest and current_user.can('groups.guests') %}
         <label id="group-guests-option" hidden><input name="allow_guests" type="checkbox"> Allow guests</label>
         {% endif %}
@@ -61,10 +74,11 @@
       <summary>Group Solve</summary>
       {% if current_user.can('groups.host') %}<form id="group-create">
         {% include 'group_options.html' %}
-        <label>Participant limit <input name="participant_limit" type="number" min="0" max="50" value="0"></label>
+        <label>Player limit <input name="participant_limit" type="number" min="0" max="50" value="0"></label>
         <label><input name="approval_required" type="checkbox"> Require host approval</label>
+        <label><input name="allow_spectators" type="checkbox" checked> Allow spectators</label>
         <label><input name="public_lobby" type="checkbox"> List in Public Group Solve Lobby</label>
-        <small class="group-public-note">Public listings show the puzzle, host display name, player count, capacity and access status to anyone. They never show the session code, progress or password.</small>
+        <small class="group-public-note">Public listings show the puzzle, host display name, player and spectator counts, capacity and access status to anyone. They never show the session code, progress or password.</small>
         {% if current_user.can('groups.guests') %}
         <label><input name="allow_guests" type="checkbox"> Allow guests</label>
         {% endif %}
@@ -99,8 +113,13 @@
   .group-contributor { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; padding: 7px 9px; border: 1px solid #cbd5d0; border-radius: 5px; }
   .group-contributor-marker { grid-row: 1 / span 2; display: inline-grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: var(--player-color); color: white; font-weight: 700; }
   .group-contributor small { color: var(--muted,#59645f); }
+  .group-history-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .group-history-list li { border-inline-start: 4px solid var(--player-color, currentColor); padding: 6px 10px; overflow-wrap: anywhere; }
+  .group-history-list time, .group-history-list small { display: block; color: var(--muted); }
+  .group-history-list button { margin-block-start: 6px; }
   .group-focus { outline: 2px dashed #a66420; outline-offset: -3px; }
   .group-blocked { pointer-events: none; opacity: .65; }
+  .group-blocked.group-spectator-view { opacity: 1; }
   #group-solve [hidden] { display: none; }
   .group-presence-layer { position: fixed; inset: 0; pointer-events: none; z-index: 100; overflow: hidden; }
   .group-presence-layer [hidden] { display: none !important; }

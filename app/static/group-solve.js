@@ -25,7 +25,7 @@
   }
   function flushState() {
     if (!pendingState || !adapter || busy) return;
-    if (pendingState.puzzle_epoch === snapshot?.puzzle_epoch && Object.keys(diff(adapter.read(),baseline)).length) return;
+    if (!isReadOnly(pendingState) && pendingState.puzzle_epoch === snapshot?.puzzle_epoch && Object.keys(diff(adapter.read(),baseline)).length) return;
     const data = pendingState; pendingState = null; show(data);
   }
   const memberNodes = new Map();
@@ -39,9 +39,12 @@
     }
     return data;
   }
+  function isReadOnly(data) { return !!(data?.closed || data?.edits_paused || data?.role === 'spectator'); }
   function options(form) { return {participant_limit:Number(form.elements.participant_limit.value), approval_required:form.elements.approval_required.checked, allow_guests:!!form.elements.allow_guests?.checked,
     password:form.elements.password?.value || '', remove_password:!!form.elements.remove_password?.checked, public_lobby:!!form.elements.public_lobby?.checked,
+    allow_spectators:form.elements.allow_spectators?.checked,
     join_locked:!!form.elements.join_locked?.checked, edits_paused:!!form.elements.edits_paused?.checked,
+    moderator_undo:!!form.elements.moderator_undo?.checked,
     puzzle_options:Object.fromEntries([...form.querySelectorAll('[data-group-option]')].map(input => [input.dataset.groupOption,input.value]))}; }
   for (const [selector, url, body] of [
     ['#group-create', `/api/puzzles/${panel.dataset.puzzle}/groups`, options],
@@ -96,7 +99,8 @@
     const active = new Set();
     if (!snapshot?.closed && !document.hidden) for (const member of members) {
       const value = member.presence || {};
-      if (member.user_id === snapshot?.user_id || member.status !== 'active' || !member.online || !value.updated_at || performance.now()-(memberReceived.get(member.user_id) || 0) > 4000) continue;
+      if (member.role === 'spectator' || player(member.user_id)?.role === 'spectator' ||
+          member.user_id === snapshot?.user_id || member.status !== 'active' || !member.online || !value.updated_at || performance.now()-(memberReceived.get(member.user_id) || 0) > 4000) continue;
       active.add(member.user_id);
       let nodes = cursorNodes.get(member.user_id);
       if (!nodes) {
@@ -184,6 +188,7 @@
   window.addEventListener('blur',() => { pointer = null; focus = ''; });
   document.addEventListener('visibilitychange',() => { if (document.hidden) { pointer = null; focus = ''; renderPresence([]); } });
   function presenceBody() {
+    if (snapshot?.role === 'spectator') return {};
     const element = document.activeElement;
     if (performance.now()-pointerAt >= 4000) pointer = null;
     const focused = board.contains(element) ? element.closest('[data-key]') : null;
@@ -286,9 +291,17 @@
     if (encoded === renderedState && renderedRevision === revision && !Object.keys(diff(adapter.read(),baseline)).length) return;
     adapter.apply(state,snapshot); renderedState = encoded; renderedRevision = revision;
   }
-  function block(disabled) {
-    board.classList.toggle('group-blocked', disabled);
-    board.inert = disabled;
+  function block(disabled, allowViewing = false) {
+    let handlesView = false;
+    if (typeof adapter?.setReadOnly === 'function') {
+      try {
+        adapter.setReadOnly(disabled);
+        handlesView = allowViewing;
+      } catch (_) { /* Keep Core's read-only board lock if the module cannot apply its own. */ }
+    }
+    board.classList.toggle('group-blocked', disabled && !handlesView);
+    board.classList.toggle('group-spectator-view', allowViewing);
+    board.inert = disabled && !handlesView;
     document.getElementById('reveal-solution')?.toggleAttribute('disabled', disabled);
     panel.querySelector('#group-check').disabled = disabled;
     panel.querySelector('#group-hint').disabled = disabled;
@@ -297,6 +310,78 @@
   function diff(a, b) {
     return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])]
       .filter(k => (a[k] || '') !== (b[k] || '')).map(k => [k, a[k] || '']));
+  }
+  const historyList = panel.querySelector('#group-history-list');
+  const historyPlayer = panel.querySelector('#group-history-player');
+  const historyKind = panel.querySelector('#group-history-kind');
+  const historyTypes = {
+    patch:'Edit', check:'Check', check_entry:'Check entry', hint:'Hint', clue:'Clue',
+    reveal:'Reveal', reveal_entry:'Reveal entry', reveal_cell:'Open cell', flag:'Flag',
+    reset:'Reset', moderation:'Moderation', undo:'Undo', redo:'Redo'
+  };
+  let historyKey = '';
+  function updateHistoryFilter(select, entries, label) {
+    const current = select.value;
+    select.replaceChildren(new Option(label, ''));
+    for (const [value, text] of entries) select.add(new Option(text, value));
+    select.value = entries.has(current) ? current : '';
+  }
+  function showHistory(actions, force = false) {
+    if (!historyList) return;
+    const key = JSON.stringify(actions);
+    if (!force && key === historyKey) return;
+    if (key !== historyKey) {
+      updateHistoryFilter(historyPlayer, new Map(actions.map(action => [String(action.user_id), action.name])), 'All players');
+      updateHistoryFilter(historyKind, new Map(actions.map(action => [action.kind, historyTypes[action.kind] || 'Action'])), 'All action types');
+      historyKey = key;
+    }
+    const focused = historyList.contains(document.activeElement)
+      ? document.activeElement.closest('[data-history-revision]')?.dataset.historyRevision : '';
+    historyList.replaceChildren();
+    const filtered = actions.filter(action =>
+      (!historyPlayer.value || String(action.user_id) === historyPlayer.value)
+      && (!historyKind.value || action.kind === historyKind.value));
+    for (const action of filtered) {
+      const item = document.createElement('li');
+      item.dataset.historyRevision = action.revision;
+      item.tabIndex = -1;
+      if (action.color) item.style.setProperty('--player-color', action.color);
+      const name = document.createElement('strong');
+      name.textContent = action.marker ? `${action.name} · Player ${action.marker}` : action.name;
+      const description = document.createElement('div');
+      description.textContent = action.label;
+      if (action.completion_change) {
+        description.textContent += action.completion_change === 'completed' ? ' · Puzzle completed' : ' · Puzzle reopened';
+      }
+      const time = document.createElement('time');
+      time.dateTime = action.at;
+      time.textContent = new Date(action.at).toLocaleString();
+      item.append(name, description, time);
+      if (action.unavailable) {
+        const reason = document.createElement('small');
+        reason.textContent = action.unavailable;
+        item.append(reason);
+      } else {
+        const button = document.createElement('button');
+        const label = action.correction === 'redo' ? 'Redo' : 'Undo';
+        button.type = 'button';
+        button.className = 'ghost-button';
+        button.textContent = label;
+        button.setAttribute('aria-label', `${label} ${action.name}’s move: ${action.label}`);
+        button.addEventListener('click', async () => {
+          if (await send(action.correction, '', action.revision)) message(`${label} applied to the shared puzzle.`);
+        });
+        item.append(button);
+      }
+      historyList.append(item);
+      if (item.dataset.historyRevision === focused) item.focus({preventScroll:true});
+    }
+    const empty = panel.querySelector('#group-history-empty');
+    empty.hidden = filtered.length > 0;
+    empty.textContent = actions.length ? 'No actions match these filters.' : 'No shared actions yet.';
+  }
+  for (const filter of [historyPlayer, historyKind]) {
+    filter?.addEventListener('change', () => showHistory(snapshot?.history || [], true));
   }
   function show(data, preserve = {}) {
     if (followPuzzle(data)) return;
@@ -308,6 +393,10 @@
       clearTimeout(groupSaveTimer); groupSaveTimer = null;
       notice = '';
       window.PuzzaryCelebrate?.reset();
+    }
+    if (isReadOnly(data)) {
+      preserve = {};
+      clearTimeout(groupSaveTimer); groupSaveTimer = null;
     }
     snapshot = data;
     if (previousHost !== undefined && previousHost !== data.host_id) {
@@ -328,17 +417,19 @@
         if (modeOptions[input.dataset.groupOption] !== undefined) input.value = modeOptions[input.dataset.groupOption];
       });
     }
-    const readOnly = data.closed || data.edits_paused || data.role === 'spectator';
-    block(readOnly);
+    block(isReadOnly(data), data.role === 'spectator' && !data.closed);
     if (data.closed) renderPresence([]);
     setText(panel.querySelector('#group-code'),data.code);
     let summary = data.closed ? 'Session closed. Shared progress is preserved.' :
-      data.role === 'spectator' ? 'Spectator mode. Shared progress is read-only.' :
+      data.role === 'spectator' ? `Spectator mode. ${data.found_count} of ${data.expected_count} filled.` :
       data.edits_paused ? 'Shared edits are paused by the host.' :
       data.completed ? 'Group puzzle complete.' : `${data.found_count} of ${data.expected_count} filled. Shared progress.`;
     if (notice) summary = `${notice} ${summary}`;
     setText(status,summary);
-    if (ready && data.completed && !lastCompleted) window.PuzzaryCelebrate?.complete();
+    const playerLimit = data.participant_limit || data.server_limit;
+    setText(panel.querySelector('#group-roster-counts'), `${data.player_count} / ${playerLimit} players · ${data.spectator_count} ${data.spectator_count === 1 ? 'spectator' : 'spectators'}`);
+    if (ready && data.role !== 'spectator' && data.completed && !lastCompleted) window.PuzzaryCelebrate?.complete();
+    if (lastCompleted && !data.completed) window.PuzzaryCelebrate?.reset();
     lastCompleted = data.completed;
     const host = data.can_moderate;
     panel.querySelector('#group-host').hidden = !host;
@@ -346,10 +437,18 @@
     if (guestOption) guestOption.hidden = !data.can_allow_guests;
     const publicLobby = panel.querySelector('#group-settings [name=public_lobby]');
     if (publicLobby) publicLobby.checked = data.public_lobby;
+    const spectators = settingsForm.elements.allow_spectators;
+    if (spectators && settingsForm.dataset.spectators !== String(data.allow_spectators)) {
+      settingsForm.dataset.spectators = String(data.allow_spectators);
+      spectators.checked = data.allow_spectators;
+    }
     const joinLocked = panel.querySelector('#group-settings [name=join_locked]');
     if (joinLocked) joinLocked.checked = data.join_locked;
     const editsPaused = panel.querySelector('#group-settings [name=edits_paused]');
     if (editsPaused) editsPaused.checked = data.edits_paused;
+    const moderatorUndo = settingsForm.elements.moderator_undo;
+    if (moderatorUndo) moderatorUndo.checked = data.moderator_undo;
+    showHistory(data.history || []);
     setText(panel.querySelector('#group-password-status'),data.password_protected ? 'Session password protection is enabled.' : 'Session password protection is disabled.');
     const list = panel.querySelector('#group-members');
     const visible = data.members.filter(m => ['active','pending'].includes(m.status));
@@ -369,7 +468,7 @@
       item.classList.toggle('current-turn',adapter?.activePlayer?.(data) === member.user_id);
       const canTransfer = data.can_transfer_host && data.host_transfer_candidates.includes(member.user_id)
         && member.user_id !== data.host_id && member.status === 'active' && member.online;
-      const actions = `${host}:${data.closed}:${member.status}:${member.role}:${member.online}:${canTransfer}`;
+      const actions = `${host}:${data.closed}:${member.status}:${member.role}:${member.online}:${canTransfer}:${data.allow_spectators}:${data.player_count >= playerLimit}:${data.spectator_count >= data.spectator_capacity}`;
       if (item.dataset.actions === actions) continue;
       item.dataset.actions = actions;
       const controls = item.lastElementChild; controls.replaceChildren();
@@ -390,7 +489,11 @@
       if (host && member.user_id !== data.host_id && !data.closed) {
         const actions = member.status === 'pending' ? ['approve','remove'] : [member.role === 'spectator' ? 'player' : 'spectator','kick','remove'];
         for (const action of actions) {
+          if (action === 'spectator' && !data.allow_spectators) continue;
           const button = document.createElement('button'); button.type = 'button';
+          const destination = action === 'approve' ? member.role : action;
+          button.disabled = destination === 'player' ? data.player_count >= playerLimit :
+            destination === 'spectator' && (!data.allow_spectators || data.spectator_count >= data.spectator_capacity);
           button.textContent = action === 'approve' ? 'Approve' : action === 'player' ? 'Make player' : action === 'spectator' ? 'Make spectator' : action === 'kick' ? 'Kick' : 'Block rejoin';
           button.addEventListener('click',async () => {
             mutation++;
@@ -467,12 +570,12 @@
       return (await send('patch')) !== false;
     }
   };
-  async function send(kind, target = '') {
+  async function send(kind, target = '', targetRevision = null) {
     if (!ready || busy || moving || snapshot?.closed || snapshot?.edits_paused || snapshot?.role === 'spectator' || !adapter) return;
     const before = adapter.read(), changes = diff(before, baseline);
     if (kind !== 'patch' && Object.keys(changes).length) {
       if (!await send('patch')) return false;
-      if (!Object.keys(diff(adapter.read(),baseline)).length) return send(kind,target);
+      if (!Object.keys(diff(adapter.read(),baseline)).length) return send(kind,target,targetRevision);
       return;
     }
     if (kind === 'patch' && !Object.keys(changes).length) { flushState(); return; }
@@ -484,7 +587,7 @@
       const bytes = crypto.getRandomValues(new Uint8Array(16)); bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
       const hex = [...bytes].map(b => b.toString(16).padStart(2,'0')).join('');
       const actionId = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
-      const data = await api(`/api/groups/${id}/actions`, {action_id:actionId,revision:snapshot.revision,puzzle_id:panel.dataset.puzzle,kind,target,changes:kind === 'patch' ? changes : {}});
+      const data = await api(`/api/groups/${id}/actions`, {action_id:actionId,revision:snapshot.revision,puzzle_id:panel.dataset.puzzle,kind,target,target_revision:targetRevision,changes:kind === 'patch' ? changes : {}});
       notice = ''; success = true;
       show(data, diff(adapter.read(), before));
     } catch (error) {
@@ -594,7 +697,8 @@
   });
   async function connect() {
     try {
-      const joined = await api('/api/groups/join',{code:id});
+      const choice = new URLSearchParams(location.search).get('spectator');
+      const joined = await api('/api/groups/join', {code:id, ...(choice === '1' || choice === '0' ? {spectator:choice === '1'} : {})});
       if (joined.url && !joined.pending && followPuzzle(joined)) return;
       if (joined.pending && joined.url !== location.pathname+location.search) { location.replace(joined.url); return; }
       if (joined.pending) { status.textContent = 'Waiting for host approval.'; setTimeout(connect,2000); return; }
@@ -634,7 +738,7 @@
         const data = await api(`/api/groups/${id}?focus=${encodeURIComponent(focus)}`);
         if (followPuzzle(data)) return;
         if (busy || generation !== mutation || stateVersion !== stateGeneration || data.revision < snapshot.revision) { schedulePoll(); return; }
-        if (adapter && !Object.keys(diff(adapter.read(),baseline)).length) show(data);
+        if (adapter) receiveState(data);
         if (data.closed) { show(data); return; }
       } catch(error) {
         if (error.status === 401 || error.status === 403) { ready = false; block(true); status.textContent = error.message; return; }

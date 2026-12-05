@@ -5,7 +5,7 @@
   <div class="group-lobby-heading">
     <div>
       <h1>Public Group Solve Lobby</h1>
-      <p class="muted">Find host-listed sessions. In-progress groups allow late joining while space remains.</p>
+      <p class="muted">Find host-listed sessions. Join a session to play, or watch as a spectator when the host allows it.</p>
     </div>
     <a href="/library" class="button-link ghost-button">Puzzle Library</a>
   </div>
@@ -20,8 +20,8 @@
     <label>Space
       <select name="available">
         <option value="any" {% if filters.available == 'any' %}selected{% endif %}>Any</option>
-        <option value="open" {% if filters.available == 'open' %}selected{% endif %}>Available slots</option>
-        <option value="full" {% if filters.available == 'full' %}selected{% endif %}>Full</option>
+        <option value="open" {% if filters.available == 'open' %}selected{% endif %}>Available player slots</option>
+        <option value="full" {% if filters.available == 'full' %}selected{% endif %}>Player slots full</option>
         <option value="locked" {% if filters.available == 'locked' %}selected{% endif %}>Joining locked</option>
       </select>
     </label>
@@ -49,15 +49,19 @@
       <p>{{ group.puzzle_type_label }} hosted by <strong>{{ group.host_name }}</strong></p>
       <div class="group-lobby-facts">
         <span>{{ group.players }} / {{ group.capacity }} players</span>
+        <span>{{ group.spectators }} spectator{{ "" if group.spectators == 1 else "s" }}</span>
         <span>{{ 'Guest password required' if group.password_protected else 'No guest password' }}</span>
         {% if group.puzzle_password_protected %}<span>Puzzle password required</span>{% endif %}
         <span>{{ 'Guests allowed' if group.guest_allowed else 'Account required' }}</span>
       </div>
-      {% if group.joinable %}<a class="button-link" href="{{ group.url }}">{% if current_user %}Join session{% elif group.guest_allowed %}Join as guest{% else %}Sign in to join{% endif %}</a>{% else %}<button type="button" disabled>Session full</button>{% endif %}
+      <div class="action-row">
+        {% if group.joinable %}<a class="button-link" href="{{ group.url }}?spectator=0">{% if current_user %}Join session{% elif group.guest_allowed %}Join as guest{% else %}Sign in to join{% endif %}</a>{% endif %}
+        {% if group.spectator_joinable %}<a class="ghost-link" href="{{ group.url }}?spectator=1">Join as spectator</a>{% endif %}
+      </div>
     </article>
     {% endfor %}
   </div>
   <p id="group-lobby-empty" class="panel" {% if groups %}hidden{% endif %}>No public Group Solve sessions match these filters.</p>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/group-lobby.js?v=2"></script>{% endblock %}
+{% block scripts %}<script src="/static/group-lobby.js?v=3"></script>{% endblock %}

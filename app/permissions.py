@@ -214,6 +214,8 @@ def authorize_request(request, db, user, administrative=False):
         require(user,ROUTE_PERMISSIONS[name]); return
     if path.startswith('/account/') or path in ['/account','/login','/logout','/password/setup']:
         return
+    if path == '/collections' or path.startswith('/collections/'):
+        require(user, 'library.view'); return
     if path == '/offline':
         require(user, 'library.view'); return
     if path.startswith('/offline/puzzles/'):
@@ -246,6 +248,8 @@ def authorize_request(request, db, user, administrative=False):
         if target and target.id != user.id and target.can('roles.manage') and method != 'GET':
             require(user,'roles.manage')
         return
+    if path == '/admin/backups' or path.startswith('/admin/backups/'):
+        require(user, 'settings.manage'); require(user, 'roles.manage'); return
     if path.startswith('/admin/settings'):
         if not (user.can('settings.manage') or user.can('plugins.manage')):
             raise HTTPException(403,'Server or plugin management permission required')
@@ -334,7 +338,7 @@ def authorize_request(request, db, user, administrative=False):
         if not puzzle: raise HTTPException(404,'Puzzle not found')
         action = path.rsplit('/',1)[-1]
         scoped = {'edit':'edit','manual':'edit','publish':'publish','archive':'archive','unarchive':'archive','delete':'delete','metadata':'metadata'}
-        if path.startswith('/admin/') or (path.endswith('/manual') and method!='GET'):
+        if path.startswith(('/admin/', '/api/admin/puzzles/')) or (path.endswith('/manual') and method!='GET'):
             require_owned(user,'puzzles',scoped.get(action,'edit'),puzzle.created_by_id); return
         require(user,'puzzles.export' if action=='export' else 'puzzles.print' if 'print' in path else 'puzzles.play' if action in ['progress','reset','attempts','photos','actions','activity'] else 'library.view')
         if not can_view(user,puzzle,play=action in ['progress','reset','attempts','photos','actions','activity'] or name=='puzzle_page'):

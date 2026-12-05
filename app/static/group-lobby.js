@@ -20,17 +20,20 @@
       description.append(element('strong','',group.host_name));
       const facts = element('div','group-lobby-facts');
       facts.append(element('span','',`${group.players} / ${group.capacity} players`),
+        element('span','',`${group.spectators} spectator${group.spectators === 1 ? '' : 's'}`),
         element('span','',group.password_protected ? 'Guest password required' : 'No guest password'),
         element('span','',group.guest_allowed ? 'Guests allowed' : 'Account required'));
       if (group.puzzle_password_protected) facts.append(element('span','','Puzzle password required'));
-      let action;
+      const actions = element('div','action-row');
       if (group.joinable) {
-        action = element('a','button-link',document.body.dataset.signedIn === 'true' ? 'Join session' : group.guest_allowed ? 'Join as guest' : 'Sign in to join');
-        action.href = group.url;
-      } else {
-        action = element('button','', 'Session full'); action.type = 'button'; action.disabled = true;
+        const join = element('a','button-link',document.body.dataset.signedIn === 'true' ? 'Join session' : group.guest_allowed ? 'Join as guest' : 'Sign in to join');
+        join.href = group.url + '?spectator=0'; actions.append(join);
       }
-      card.append(heading,description,facts,action); list.append(card);
+      if (group.spectator_joinable) {
+        const watch = element('a','ghost-link','Join as spectator');
+        watch.href = group.url + '?spectator=1'; actions.append(watch);
+      }
+      card.append(heading,description,facts,actions); list.append(card);
     }
     empty.hidden = groups.length > 0;
     status.textContent = `${groups.length} public session${groups.length === 1 ? '' : 's'}`;

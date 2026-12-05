@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Table, Text, UniqueConstraint, false, func
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Table, Text, UniqueConstraint, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -13,6 +13,27 @@ puzzle_tag_links = Table(
     Base.metadata,
     Column("puzzle_id", ForeignKey("puzzles.id"), primary_key=True),
     Column("tag_id", ForeignKey("puzzle_tags.id"), primary_key=True, index=True),
+)
+
+collection_tag_links = Table(
+    "collection_tag_links",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("puzzle_tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+collection_viewer_links = Table(
+    "collection_viewer_links",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+collection_bookmarks = Table(
+    "collection_bookmarks",
+    Base.metadata,
+    Column("collection_id", ForeignKey("puzzle_collections.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True),
 )
 
 
@@ -456,10 +477,40 @@ class Puzzle(Base):
     group_solves: Mapped[list[GroupSolve]] = relationship(cascade="all, delete-orphan")
     guest_links: Mapped[list[PuzzleGuestLink]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
     series_entries: Mapped[list[PuzzleSeriesEntry]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
+    collection_entries: Mapped[list[PuzzleCollectionEntry]] = relationship(back_populates="puzzle", cascade="all, delete-orphan")
     notifications: Mapped[list[PuzzleNotification]] = relationship(
         back_populates="puzzle", cascade="all, delete-orphan"
     )
+    revision_number: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    play_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
     custom_thumbnail: Mapped[PuzzleThumbnail | None] = relationship(cascade="all, delete-orphan")
+
+
+class PuzzleRevision(Base):
+    __tablename__ = "puzzle_revisions"
+
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    play_version: Mapped[int] = mapped_column(Integer)
+    editor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    state: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(String(500), default="")
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+    snapshot: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PuzzleRevisionProgress(Base):
+    __tablename__ = "puzzle_revision_progress"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), index=True)
+    revision_number: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    guest_session_id: Mapped[int | None] = mapped_column(Integer)
+    progress_payload: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class PuzzleThumbnail(Base):
@@ -550,6 +601,42 @@ class PushDelivery(Base):
     subscription: Mapped[PushSubscription] = relationship(back_populates="deliveries")
 
 
+class PuzzleCollection(Base):
+    __tablename__ = "puzzle_collections"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    visibility: Mapped[str] = mapped_column(String(16), index=True)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    cover_image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __mapper_args__ = {"version_id_col": revision}
+    creator: Mapped[User] = relationship()
+    tags: Mapped[list[PuzzleTag]] = relationship(secondary=collection_tag_links, back_populates="collections", order_by="PuzzleTag.name")
+    viewers: Mapped[list[User]] = relationship(secondary=collection_viewer_links, order_by="User.display_name")
+    bookmarked_by: Mapped[list[User]] = relationship(secondary=collection_bookmarks)
+    entries: Mapped[list[PuzzleCollectionEntry]] = relationship(
+        back_populates="collection", cascade="all, delete-orphan",
+        order_by="(PuzzleCollectionEntry.position, PuzzleCollectionEntry.id)",
+    )
+
+
+class PuzzleCollectionEntry(Base):
+    __tablename__ = "puzzle_collection_entries"
+    __table_args__ = (UniqueConstraint("collection_id", "puzzle_id", name="uq_puzzle_collection_puzzle"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    collection_id: Mapped[str] = mapped_column(ForeignKey("puzzle_collections.id", ondelete="CASCADE"), index=True)
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+
+    collection: Mapped[PuzzleCollection] = relationship(back_populates="entries")
+    puzzle: Mapped[Puzzle] = relationship(back_populates="collection_entries")
+
+
 class PuzzleSeries(Base):
     __tablename__ = "puzzle_series"
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
@@ -606,6 +693,7 @@ class PuzzleGuestLink(Base):
 
 class PuzzleGuestSession(Base):
     __tablename__ = "puzzle_guest_sessions"
+    revision_number: Mapped[int | None] = mapped_column(Integer)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     link_id: Mapped[str] = mapped_column(ForeignKey("puzzle_guest_links.id"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
@@ -620,6 +708,7 @@ class PuzzleGuestSession(Base):
 
 class GroupSolve(Base):
     __tablename__ = "group_solves"
+    revision_number: Mapped[int | None] = mapped_column(Integer)
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
     code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
@@ -629,13 +718,16 @@ class GroupSolve(Base):
     allow_guests: Mapped[bool] = mapped_column(Boolean, default=False)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     public_lobby: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_spectators: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     join_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     edits_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    moderator_undo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     closed: Mapped[bool] = mapped_column(Boolean, default=False)
     revision: Mapped[int] = mapped_column(Integer, default=0)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     cell_versions: Mapped[dict] = mapped_column(JSON, default=dict)
     puzzle_states: Mapped[dict] = mapped_column(JSON, default=dict)
+    puzzle_state_revisions: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     puzzle_started_revision: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -660,7 +752,10 @@ class GroupMember(Base):
 
 class GroupAction(Base):
     __tablename__ = "group_actions"
-    __table_args__ = (UniqueConstraint("group_id", "action_id", name="uq_group_action"),)
+    __table_args__ = (
+        UniqueConstraint("group_id", "action_id", name="uq_group_action"),
+        Index("ix_group_actions_group_revision", "group_id", "revision"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     group_id: Mapped[str] = mapped_column(ForeignKey("group_solves.id"), index=True)
     action_id: Mapped[str] = mapped_column(String(36))
@@ -671,6 +766,9 @@ class GroupAction(Base):
     target: Mapped[str] = mapped_column(String(80), default="")
     changes: Mapped[dict] = mapped_column(JSON, default=dict)
     contributions: Mapped[list] = mapped_column(JSON, default=list)
+    undo_data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    reverts_revision: Mapped[int | None] = mapped_column(Integer)
+    completion_change: Mapped[str | None] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -704,6 +802,8 @@ class PuzzleHint(Base):
 class PuzzleAttempt(Base):
     __tablename__ = "puzzle_attempts"
 
+    revision_number: Mapped[int | None] = mapped_column(Integer)
+    play_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
@@ -718,6 +818,8 @@ class PuzzleAttempt(Base):
 
 class PuzzleActivityEvent(Base):
     __tablename__ = "puzzle_activity_events"
+    revision_number: Mapped[int | None] = mapped_column(Integer)
+    play_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
@@ -734,6 +836,7 @@ class PuzzleProgress(Base):
     __tablename__ = "puzzle_progress"
     __table_args__ = (UniqueConstraint("puzzle_id", "user_id", name="uq_puzzle_progress_user"),)
 
+    revision_number: Mapped[int | None] = mapped_column(Integer)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -876,6 +979,7 @@ class PuzzleTag(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     puzzles: Mapped[list[Puzzle]] = relationship(secondary=puzzle_tag_links, back_populates="tags")
+    collections: Mapped[list[PuzzleCollection]] = relationship(secondary=collection_tag_links, back_populates="tags")
     word_banks: Mapped[list[WordBank]] = relationship(secondary=word_bank_tag_links, back_populates="tags")
     dictionary_words: Mapped[list[DictionaryWord]] = relationship(secondary=dictionary_word_tag_links, back_populates="tags")
     dictionary_definitions: Mapped[list[DictionaryDefinition]] = relationship(
