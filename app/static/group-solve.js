@@ -558,7 +558,7 @@
   }
   window.PuzzaryGroup = {
     register(value) { adapter = value; pointer = null; observePointerSurface(); renderedState = ''; if (snapshot) show(snapshot); flushState(); },
-    action(kind,target='') { return send(kind,target,targetRevision); },
+    action(kind,target='') { return send(kind,target); },
     color(userId) { return playerColor(userId); },
     save() {
       if (groupSaveTimer !== null) return;
@@ -575,7 +575,7 @@
     const before = adapter.read(), changes = diff(before, baseline);
     if (kind !== 'patch' && Object.keys(changes).length) {
       if (!await send('patch')) return false;
-      if (!Object.keys(diff(adapter.read(),baseline)).length) return send(kind,target);
+      if (!Object.keys(diff(adapter.read(),baseline)).length) return send(kind,target,targetRevision);
       return;
     }
     if (kind === 'patch' && !Object.keys(changes).length) { flushState(); return; }

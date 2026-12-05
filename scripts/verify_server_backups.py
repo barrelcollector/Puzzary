@@ -220,7 +220,7 @@ try:
             assert verify_password("Account-password-123", owner.password_hash)
             assert db.get(Puzzle,"archive-fixture").archived_at is not None
             photo = db.scalar(select(PuzzlePhoto))
-            assert Path(photo.file_path).is_relative_to(target_data / "uploads")
+            assert Path(photo.file_path).resolve().is_relative_to((target_data / "uploads").resolve())
             assert Path(photo.file_path).read_bytes() == file.read_bytes()
             assert db.scalar(select(PuzzleProgress)).progress_payload["answers"]["path"] == "[]"
             assert db.get(AppSetting,"public_base_url").value == target_origin
