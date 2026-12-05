@@ -1237,8 +1237,7 @@ button {
 .preview-word-grid,
 .preview-crossword-grid,
 .preview-sudoku-grid,
-.preview-cross-equations-grid,
-.preview-blank-grid {
+.preview-cross-equations-grid {
   display: grid;
   grid-template-columns: repeat(var(--preview-cols), minmax(0, 1fr));
   grid-template-rows: repeat(var(--preview-rows), minmax(0, 1fr));
@@ -1268,17 +1267,6 @@ button {
 
 .preview-word-grid span {
   border: 0;
-}
-
-.preview-blank-grid {
-  background-image:
-    linear-gradient(90deg, #818e86 1px, transparent 1px),
-    linear-gradient(#818e86 1px, transparent 1px);
-  background-size: calc(100% / var(--preview-cols)) calc(100% / var(--preview-rows));
-}
-
-.puzzle-preview-minesweeper .preview-blank-grid {
-  background-color: #d4ded6;
 }
 
 .preview-crossword-grid .block {
@@ -1326,36 +1314,35 @@ button {
   background: transparent;
 }
 
-.preview-maze {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  width: min(150px, 100%);
+.preview-art-placeholder {
+  width: min(168px, 90%);
   aspect-ratio: 1;
-  padding: 12px;
-  border: 2px solid var(--ink);
+  border: 1px solid #82928a;
+  border-radius: 12px;
+}
+
+.preview-art-placeholder-jigsaw {
   background:
-    linear-gradient(90deg, transparent 47%, #282828 47%, #282828 53%, transparent 53%),
-    linear-gradient(0deg, transparent 47%, #282828 47%, #282828 53%, transparent 53%),
-    #ffffff;
+    linear-gradient(90deg, #82928a 1px, transparent 1px) 0 0 / 25% 25%,
+    linear-gradient(#82928a 1px, transparent 1px) 0 0 / 25% 25%,
+    conic-gradient(#bce5d9 25%, #e6eee9 0 50%, #bce5d9 0 75%, #e6eee9 0) 0 0 / 50% 50%;
 }
 
-.preview-maze span {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  aspect-ratio: 1;
-  border: 1px solid var(--ink);
-  background: #ffffff;
-  font-weight: 900;
+.preview-art-placeholder-color {
+  background:
+    radial-gradient(circle at 33% 45%, #f3c782 0 20%, transparent 21%),
+    radial-gradient(circle at 55% 30%, #bdc7e7 0 19%, transparent 20%),
+    radial-gradient(circle at 69% 58%, #f0a394 0 20%, transparent 21%),
+    radial-gradient(circle at 45% 70%, #8acdb7 0 20%, transparent 21%),
+    #f5f4ed;
 }
 
-.preview-maze small {
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: #ffffff;
-  font-weight: 800;
+.social-puzzle-card {
+  display: block;
+  width: min(100%, 540px);
+  height: auto;
+  margin: 0 0 1rem;
+  border-radius: 8px;
 }
 
 .preview-pyramid {

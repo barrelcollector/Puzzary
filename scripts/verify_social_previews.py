@@ -10,6 +10,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 
 from qa_runtime import qa_directory
 
@@ -29,13 +30,30 @@ from playwright.sync_api import Error, sync_playwright
 
 from app.database import SessionLocal
 from app.main import SESSION_SECRET, hash_password, hash_secret, issue_api_token
-from app.models import AppSetting, Puzzle, PuzzleGuestLink, PuzzleSeries, PuzzleSeriesEntry, User
+from app.models import AppSetting, Puzzle, PuzzleGuestLink, PuzzleSeries, PuzzleSeriesEntry, PuzzleThumbnail, User
 from app.schema_migrations import upgrade_database
 from app.social_previews import CARD_SIZE, SocialPreview, puzzle_artwork, render_card
 
 
 upgrade_database()
 now = datetime.now(timezone.utc)
+puzzle_examples = {
+    "color": {"line_art": "invalid"},
+    "cross_equations": {"cells": [[{"type": "symbol", "value": "+"}]]},
+    "crossword": {"grid": [[{"open": True, "number": 1}, {"open": False, "letter": "Z"}]]},
+    "jigsaw": {"show_reference": False, "rows": 4, "columns": 4},
+    "maze": {"grid": [[{"walls": {"n": True, "s": True}}]], "settings": {"width": 1, "height": 1}},
+    "minesweeper": {"width": 9, "height": 9, "mine_count": 10},
+    "nonogram": {"size": 5, "row_clues": [[2], [3]], "column_clues": [[3], [1]]},
+    "spell_it": {"entries": [{"slots": ["A", None, None, None, None]}]},
+    "sudoku": {"grid": [[1, 0], [0, 0]], "givens": {"0,0": "1"}, "settings": {"grid_size": 2}},
+    "takuzu": {"size": 6, "givens": {"0,0": "1", "1,0": "0"}},
+    "word_pyramid": {"rows": [{"length": 3, "gimme": False, "given": "BAR"}, {"length": 4}]},
+    "word_search": {"grid": ["WORD", "PLAY"], "words": ["WORD"]},
+}
+catalog = json.loads((Path(__file__).resolve().parents[1] / "app" / "official_plugins.json").read_text(encoding="utf-8"))
+assert set(puzzle_examples) == {entry["slug"] for entry in catalog["plugins"]
+                               if entry.get("package_type", "puzzle") == "puzzle"}
 title = 'Lake & <trees> "at dusk"'
 origin = "https://puzzles.example.test"
 with SessionLocal() as db:
@@ -53,7 +71,9 @@ with SessionLocal() as db:
     for puzzle_id, options in {
         "scenic": {"title": title},
         "legacy": {"public_share_preview": False},
-        "private": {"puzzle_metadata": {"visibility": "unlisted"}},
+        "private": {"puzzle_metadata": {"visibility": "private"}},
+        "unlisted": {"puzzle_metadata": {"visibility": "unlisted"}, "public_share_preview": False},
+        "unlisted-on": {"puzzle_metadata": {"visibility": "unlisted"}},
         "hidden": {"puzzle_metadata": {"hidden": True}},
         "draft": {"puzzle_metadata": {"draft": True}},
         "scheduled": {"publish_at": now + timedelta(days=1)},
@@ -68,6 +88,10 @@ with SessionLocal() as db:
             created_by_id=owner.id, prompt="Private prompt", print_payload={}, play_payload={},
             solution_payload={"solution": "Private solution"}, **values,
         ))
+    for kind, payload in puzzle_examples.items():
+        db.add(Puzzle(id=f"example-{kind}", puzzle_type=kind, title=f"Example {kind}",
+                      theme="Demo", difficulty="easy", created_by_id=owner.id,
+                      play_payload=payload, print_payload=payload, solution_payload={"secret": "Never share"}))
     db.add(PuzzleSeries(
         id="landscapes", title="Landscapes & Water", description="Scenic puzzles.",
         public_share_preview=True, require_previous=True, created_by_id=owner.id,
@@ -86,6 +110,12 @@ Image.new("RGB", (200, 200), "#ff3333").save(artwork_source, "PNG")
 artwork = puzzle_artwork(lambda _: artwork_source.getvalue(), {})
 assert artwork is not None
 assert puzzle_artwork(lambda _: b"https://invalid.test/image.png", {}) is None
+cover = BytesIO()
+Image.new("RGB", (200, 200), "#ff3333").save(cover, "WEBP", lossless=True)
+with SessionLocal() as db:
+    db.add_all([PuzzleThumbnail(puzzle_id="scenic", image=cover.getvalue()),
+                PuzzleThumbnail(puzzle_id="example-jigsaw", image=cover.getvalue())])
+    db.commit()
 with Image.open(BytesIO(render_card(SocialPreview(title, "Maze", origin, artwork)))) as rendered:
     assert rendered.size == CARD_SIZE
     assert rendered.getpixel((928, 315)) == (255, 51, 51)
@@ -122,7 +152,7 @@ try:
         assert 'property="og:title" content="Lake &amp; &lt;trees&gt; &#34;at dusk&#34;"' in html
         assert 'property="og:description" content="Maze puzzle on Puzzary."' in html
         assert 'name="twitter:card" content="summary_large_image"' in html
-        assert 'href="/games/puzzles/scenic"' in html
+        assert 'href="/games/puzzles/scenic?play=1"' in html
         assert all(value not in html for value in ("Private ", "private-token", "untrusted.", "forged"))
         image_url = re.search(r'property="og:image" content="([^"]+)"', html)[1]
         assert image_url.startswith(f"{canonical}/card.png?v=")
@@ -131,17 +161,40 @@ try:
         assert png.ok and png.headers["content-type"] == "image/png"
         with Image.open(BytesIO(png.body())) as image:
             assert image.size == CARD_SIZE and image.format == "PNG"
+            assert image.getpixel((928, 315)) == (255, 51, 51)
 
-        play = anonymous.get("/puzzles/scenic", max_redirects=0)
+        direct = anonymous.get("/puzzles/scenic", max_redirects=0)
+        assert direct.ok and image_url in direct.text()
+        play = anonymous.get("/puzzles/scenic?play=1", max_redirects=0)
         assert play.status == 303 and "/login?return_to=" in play.headers["location"]
-        assert 'property="og:title" content="Puzzary"' in anonymous.get("/puzzles/scenic").text()
+        assert 'property="og:title" content="Puzzary"' in anonymous.get("/puzzles/scenic?play=1").text()
+        assert anonymous.get("/puzzles/legacy/share").ok
+        assert anonymous.get("/puzzles/unlisted-on/share").ok
+        assert anonymous.get("/puzzles/unlisted-on").ok
+        library = admin.get("/library?q=Example&limit=60").text()
+        diagrams = set()
+        for kind in puzzle_examples:
+            assert f'data-library-puzzle="example-{kind}"' in library, kind
+            if kind in {"maze", "minesweeper", "nonogram", "spell_it", "takuzu"}:
+                assert f'/puzzles/example-{kind}/thumbnail' in library, kind
+                assert admin.get(f"/puzzles/example-{kind}/thumbnail").ok, kind
+            path = f"/puzzles/example-{kind}/share"
+            assert anonymous.get(path).ok, kind
+            response = anonymous.get(path + "/card.png")
+            assert response.ok, kind
+            with Image.open(BytesIO(response.body())) as card:
+                crop = card.crop((720, 120, 1136, 510))
+                diagrams.add(crop.tobytes())
+                if kind == "jigsaw":
+                    assert card.getpixel((928, 315)) != (255, 51, 51)
+        assert len(diagrams) == len(puzzle_examples), "Expected distinct thumbnails for all twelve modules"
         invite = anonymous.get("/share/test-invitation")
         assert invite.ok and "og:url" not in invite.text()
         assert f'property="og:image" content="{origin}/games/static/brand/puzzary-512.png"' in invite.text()
         assert 'property="og:title" content="Puzzary"' in invite.text()
 
         private_body = anonymous.get("/puzzles/missing/share").text()
-        for puzzle_id in ("legacy", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
+        for puzzle_id in ("unlisted", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
             path = f"/puzzles/{puzzle_id}/share"
             result = anonymous.get(path)
             assert result.status == 404 and result.text() == private_body, puzzle_id
@@ -161,12 +214,19 @@ try:
             db.commit()
         renamed = anonymous.get(preview_path).text()
         assert "Renamed landscape" in renamed and image_url not in renamed
-        settings = admin.post("/admin/puzzles/scenic/metadata", form={"public_share_preview": "false"}, max_redirects=0)
+        with SessionLocal() as db:
+            db.delete(db.get(PuzzleThumbnail, "scenic"))
+            db.commit()
+        without_cover = anonymous.get(preview_path).text()
+        assert re.search(r'property="og:image" content="([^"]+)"', renamed)[1] not in without_cover
+        settings = admin.post("/admin/puzzles/unlisted-on/metadata", form={"public_share_preview": "false"}, max_redirects=0)
         assert settings.status == 303, settings.text()
-        assert anonymous.get(image_path).status == 404
-        settings = api.put("/api/puzzles/scenic/share-preview", data={"enabled": True})
-        assert settings.ok and settings.json() == {"enabled": True, "url": canonical}, settings.text()
-        assert anonymous.get(preview_path).ok
+        assert anonymous.get("/puzzles/unlisted-on/share/card.png").status == 404
+        settings = api.put("/api/puzzles/unlisted-on/share-preview", data={"enabled": True})
+        assert settings.ok and settings.json() == {
+            "enabled": True, "url": f"{origin}/games/puzzles/unlisted-on/share",
+        }, settings.text()
+        assert anonymous.get("/puzzles/unlisted-on/share").ok
         settings = api.put("/api/series/landscapes/share-preview", data={"enabled": False})
         assert settings.ok and settings.json() == {"enabled": False, "url": None}, settings.text()
         assert anonymous.get("/series/landscapes/share/card.png").status == 404

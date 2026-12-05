@@ -230,7 +230,7 @@ try:
             assert image.size == (320, 480)
         thumbnail_panel.get_by_role("button", name="Remove custom thumbnail").click()
         expect(thumbnail_panel.get_by_role("button", name="Set thumbnail")).to_be_visible()
-        assert player_api.get(manual_url).status == 404
+        assert player_api.get(manual_url).ok  # Removing a Maze cover restores its board diagram.
 
         def write_cover(slug):
             result = api.put(f"/api/puzzles/{slug}/thumbnail", multipart={"image": cover_file})

@@ -197,6 +197,7 @@ from app.oidc import (
     provider_summary,
     validate_backchannel_logout,
 )
+from app.puzzle_preview_diagrams import DIAGRAM_TYPES, diagram, extra_preview
 from app.social_previews import PREVIEW_HEADERS, SocialPreview, puzzle_artwork, render_card
 from app import native_auth
 from app import core_updates
@@ -2404,16 +2405,10 @@ def puzzle_preview(puzzle: Puzzle, artwork_options: dict) -> dict:
             "mode": artwork_options.get("mode") or "free", "region_count": count or 0,
             "image_url": f"/puzzles/{puzzle.id}/thumbnail" if library_artwork_visible(puzzle, artwork_options) else "",
         }
-    if kind in {"nonogram", "minesweeper"}:
-        options = metadata.get("generation_options")
-        options = options if isinstance(options, dict) else {}
-        width = options.get("width", options.get("grid_size"))
-        height = options.get("height", options.get("grid_size"))
-        if all(type(size) is int and 1 <= size <= 100 for size in (width, height)):
-            return {
-                **fallback, "kind": kind, "meta": f"{width} × {height}",
-                "sample_columns": min(width, 16), "sample_rows": min(height, 16),
-            }
+    if kind in DIAGRAM_TYPES:
+        return fallback | extra_preview(kind, puzzle.play_payload or {}) | {
+            "image_url": f"/puzzles/{puzzle.id}/thumbnail",
+        }
     if puzzle_type.social_preview_artwork:
         fallback["image_url"] = f"/puzzles/{puzzle.id}/thumbnail"
     if puzzle_type.preview_builder is None:
@@ -2422,7 +2417,7 @@ def puzzle_preview(puzzle: Puzzle, artwork_options: dict) -> dict:
         preview = puzzle_type.preview_builder(puzzle.print_payload or {}, puzzle.play_payload or {}, puzzle.puzzle_metadata or {})
     except Exception:
         return fallback
-    if not isinstance(preview, dict) or not preview.get("kind"):
+    if not isinstance(preview, dict) or not isinstance(preview.get("kind"), str) or not preview["kind"]:
         return fallback
     # Image bytes and URLs from plugin preview dictionaries never go in the page or list API.
     preview = {key: value for key, value in preview.items() if key not in {"image", "image_alt", "image_url"}}
@@ -2488,7 +2483,7 @@ def library_previews(db: Session, request: Request, user: User, puzzles: list[Pu
     preview_ids = []
     for puzzle in permitted:
         plugin = get_puzzle_type(puzzle.puzzle_type)
-        if plugin and plugin.preview_builder and puzzle.puzzle_type not in {"color", "jigsaw"}:
+        if plugin and (plugin.preview_builder or puzzle.puzzle_type in DIAGRAM_TYPES) and puzzle.puzzle_type not in LIBRARY_ARTWORK_OPTIONS:
             preview_ids.append(puzzle.id)
     if preview_ids:
         # Load only the play/print representations required by existing preview builders.
@@ -6512,17 +6507,27 @@ def library_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(ge
             raise
         return Response(status_code=404, headers={"Cache-Control": "no-store"})
 
+    data = puzzle_preview_artwork(db, puzzle)
+    if data is None and puzzle.puzzle_type in DIAGRAM_TYPES and get_puzzle_type(puzzle.puzzle_type):
+        data = diagram(puzzle_preview(puzzle, {}))
+    if data is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return library_thumbnail_response(request, data, thumbnail_version(data))
+
+
+def puzzle_preview_artwork(db: Session, puzzle: Puzzle) -> bytes | None:
+    """Resolve the same approved artwork for library and social previews."""
     options = LIBRARY_ARTWORK_OPTIONS.get(puzzle.puzzle_type)
     if options:
         settings = db.execute(select(*options, PuzzleThumbnail.image).select_from(Puzzle)
                               .outerjoin(PuzzleThumbnail).where(Puzzle.id == puzzle.id)).mappings().one_or_none()
         if settings is None or not library_artwork_visible(puzzle, settings):
-            return Response(status_code=404, headers={"Cache-Control": "no-store"})
+            return None
         custom_image = settings["image"]
     else:
         custom_image = db.scalar(select(PuzzleThumbnail.image).where(PuzzleThumbnail.puzzle_id == puzzle.id))
     if custom_image is not None:
-        return library_thumbnail_response(request, custom_image, thumbnail_version(custom_image))
+        return custom_image
 
     module = get_puzzle_type(puzzle.puzzle_type)
     artwork = None
@@ -6539,8 +6544,8 @@ def library_thumbnail(puzzle_id: str, request: Request, db: Session = Depends(ge
         version = thumbnail_version(artwork)
         data = thumbnail(artwork, version)
         if data is not None:
-            return library_thumbnail_response(request, data, version)
-    return Response(status_code=404, headers={"Cache-Control": "no-store"})
+            return data
+    return None
 
 
 def library_thumbnail_response(request: Request, data: bytes, version: str) -> Response:
@@ -9122,7 +9127,8 @@ def admin_update_puzzle_metadata(
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         metadata = dict(puzzle.puzzle_metadata or {})
-        metadata['visibility'] = 'unlisted' if visibility == 'unlisted' else 'public'
+        if "visibility" in form:
+            metadata["visibility"] = "unlisted" if visibility == "unlisted" else "public"
         metadata['offline_disabled'] = not offline_allowed
         puzzle.puzzle_metadata = metadata
         try:
@@ -9974,10 +9980,14 @@ def share_preview_path(request: Request, kind: str, item_id: str) -> str:
 def puzzle_share_available(puzzle: Puzzle | None) -> bool:
     if (
         puzzle is None
-        or not puzzle.public_share_preview
         or not puzzle_is_published(puzzle)
-        or puzzle_is_unlisted(puzzle)
         or puzzle.access_password_hash
+    ):
+        return False
+    metadata = puzzle.puzzle_metadata or {}
+    visibility = str(metadata.get("visibility", "")).lower()
+    if visibility in {"hidden", "private"} or (
+        puzzle_is_unlisted(puzzle) and not (visibility == "unlisted" and puzzle.public_share_preview)
     ):
         return False
     archive_at = normalize_publish_at(puzzle.auto_archive_at)
@@ -10006,9 +10016,13 @@ def public_share_preview(request: Request, db: Session, kind: str, item) -> Soci
         module = get_puzzle_type(item.puzzle_type)
         label = module.label if module else item.puzzle_type.replace("_", " ").title()
         description = f"{label} puzzle on Puzzary."
-        artwork = puzzle_artwork(module.social_preview_artwork, public_play_payload(item)) if (
-            module and module.social_preview_artwork
-        ) else None
+        artwork = puzzle_preview_artwork(db, item)
+        if artwork is None and module:
+            if item.puzzle_type in LIBRARY_ARTWORK_OPTIONS:
+                # Always use a generic diagram when reference or progressive artwork is hidden.
+                artwork = diagram({"kind": item.puzzle_type, "label": label})
+            else:
+                artwork = diagram(puzzle_preview(item, {}))
     else:
         if not series_share_available(item):
             return None
@@ -10054,19 +10068,25 @@ def api_set_public_share_preview(
 
 def share_response(item_id: str, request: Request, db: Session, *, card: bool = False):
     is_series = request.scope["route"].path.startswith("/series/")
-    item = db.get(PuzzleSeries if is_series else Puzzle, item_id)
+    item = db.get(PuzzleSeries, item_id) if is_series else db.get(Puzzle, item_id, options=[
+        library_metadata(db), defer(Puzzle.play_payload), defer(Puzzle.print_payload), defer(Puzzle.solution_payload),
+    ])
     kind = "series" if is_series else "puzzles"
     preview = public_share_preview(request, db, kind, item)
     if card:
         if preview is None:
             raise HTTPException(404, "Preview unavailable", headers=PREVIEW_HEADERS)
         return Response(render_card(preview), media_type="image/png", headers=PREVIEW_HEADERS)
+    return render_public_share(request, item_id, preview, item if is_series else None)
+
+
+def render_public_share(request: Request, item_id: str, preview: SocialPreview | None, series=None):
     root = request.scope.get("root_path", "").rstrip("/")
     entries = []
-    if preview is not None and is_series:
+    if preview is not None and series is not None:
         entries = [
             {"title": entry.puzzle.title, "url": share_preview_path(request, "puzzles", entry.puzzle_id)}
-            for entry in item.entries
+            for entry in series.entries
             if puzzle_share_available(entry.puzzle)
         ]
     return templates.TemplateResponse(
@@ -10074,7 +10094,7 @@ def share_response(item_id: str, request: Request, db: Session, *, card: bool = 
             "share_root": root,
             "social_preview": preview,
             "entries": entries,
-            "play_url": f"{root}/puzzles/{quote(item_id, safe='')}" if preview is not None and not is_series else None,
+            "play_url": f"{root}/puzzles/{quote(item_id, safe='')}?play=1" if preview is not None and series is None else None,
         },
         status_code=200 if preview is not None else 404,
         headers=PREVIEW_HEADERS,
@@ -10110,6 +10130,13 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
                 raise HTTPException(403, 'You were removed from this session')
     if not user and not group_id:
         user = guest_link_user_for_puzzle(request, db, puzzle_id)
+        if not user and not request.query_params:
+            shared = db.get(Puzzle, puzzle_id, options=[
+                library_metadata(db), defer(Puzzle.play_payload), defer(Puzzle.print_payload), defer(Puzzle.solution_payload),
+            ])
+            preview = public_share_preview(request, db, "puzzles", shared)
+            if preview is not None:
+                return render_public_share(request, puzzle_id, preview)
     if not user:
         user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
@@ -12153,7 +12180,7 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     if play_script and not play_script.startswith("/"):
         play_script = f"/static/{play_script}"
     assets = [
-        "/static/styles.css?v=60",
+        "/static/styles.css?v=61",
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=3",
         "/static/puzzle-actions.js?v=4",

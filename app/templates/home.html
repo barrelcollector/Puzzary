@@ -161,7 +161,11 @@
         <a class="puzzle-card" data-library-puzzle="{{ puzzle.id }}" data-progress-status="{{ progress.status }}" href="/puzzles/{{ puzzle.id }}?return_to={{ library_return_to }}" aria-labelledby="card-title-{{ loop.index }}" aria-describedby="card-details-{{ loop.index }}">
           <div class="puzzle-preview puzzle-preview-{{ preview.kind }}{% if preview.image_url %} puzzle-preview-artwork{% endif %}" aria-hidden="true">
             {% if preview.image_url %}
-              <div class="preview-fallback"><strong>{{ preview.icon }}</strong><span>{{ preview.label }}</span></div>
+              {% if preview.kind in ["jigsaw", "color"] %}
+                <div class="preview-art-placeholder preview-art-placeholder-{{ preview.kind }}"></div>
+              {% else %}
+                <div class="preview-fallback"><strong>{{ preview.icon }}</strong><span>{{ preview.label }}</span></div>
+              {% endif %}
               <img class="library-thumbnail" src="{{ preview.image_url }}" alt="" loading="lazy" decoding="async">
             {% elif preview.kind == "word_search" and preview.grid %}
               <div class="preview-word-grid" style="--preview-cols: {{ preview.grid[0] | length or 1 }}; --preview-rows: {{ preview.grid | length }}">
@@ -221,14 +225,8 @@
                   </div>
                 {% endfor %}
               </div>
-            {% elif preview.kind in ["minesweeper", "nonogram"] %}
-              <div class="preview-blank-grid" style="--preview-cols: {{ preview.sample_columns }}; --preview-rows: {{ preview.sample_rows }}"></div>
-            {% elif preview.kind == "maze" %}
-              <div class="preview-maze">
-                <span>S</span>
-                <small>{{ preview.width }} × {{ preview.height }}</small>
-                <span>F</span>
-              </div>
+            {% elif preview.kind in ["jigsaw", "color"] %}
+              <div class="preview-art-placeholder preview-art-placeholder-{{ preview.kind }}"></div>
             {% else %}
               <div class="preview-fallback">
                 <strong>{{ preview.icon }}</strong>
