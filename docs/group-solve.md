@@ -32,6 +32,27 @@ overwriting newer work. Reconnecting restores the current shared state. Group
 progress is separate from each participant's personal puzzle progress,
 attempts, and uploaded work.
 
+## Watch as a spectator
+
+Use **Join as spectator** on a lobby card or select it when joining by code or
+as a guest. The existing invitation, account, password, and approval rules
+still apply. The session lists spectators separately and counts them against a
+separate 50-spectator limit. Hosts can approve or remove spectators, promote a
+spectator when there is room for another player, and turn **Allow spectators**
+off. Turning it off removes active spectators and cancels their pending joins.
+Existing sessions allow spectators until a host turns the setting off.
+
+Spectators see the current shared board and progress when joining or
+reconnecting. They cannot send gameplay edits or player pointers, and they
+do not take a player slot, receive an assignment, or earn credit for watching.
+Existing contributions remain attributed if someone changes roles. Only
+active, eligible players can take over as host.
+
+Collaboration modules with the standard adapter display committed shared state.
+The shipped Takuzu and Jigsaw modules are covered by the spectator regression.
+Jigsaw shows other players' committed placements. Piece motion during a drag
+requires support from the Jigsaw module.
+
 ## Privacy and availability
 
 Draft, archived, hidden, and otherwise private puzzles are never made public by

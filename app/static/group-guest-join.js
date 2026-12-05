@@ -12,7 +12,7 @@
           name: form.elements.name.value.trim(),
           password: form.elements.password?.value || '',
           puzzle_password: form.elements.puzzle_password?.value || '',
-          spectator: form.elements.spectator.checked
+          spectator: !!form.elements.spectator?.checked
         })
       });
       const data = await response.json();

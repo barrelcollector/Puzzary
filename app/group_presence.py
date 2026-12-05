@@ -50,14 +50,16 @@ def read_snapshot(socket, group_id):
 
 
 def authorize(socket, group_id, value=None):
-    from app.groups import require_group_user, group_for, member_for, writable, now, presence_members, maybe_transfer_disconnected_host
+    from app.groups import require_group_user, group_for, member_for, writable, now, presence_members, maybe_transfer_disconnected_host, clear_member_presence
     with SessionLocal() as db:
         group = group_for(db, group_id, True)
         user = require_group_user(socket, db, group)
         member = member_for(db, group, user)
         writable(group)
         member.seen_at = now()
-        if value is not None:
+        if member.role == 'spectator':
+            clear_member_presence(member)
+        elif value is not None:
             member.focus = value.get('focus', '')
             member.presence = value
         host_change = maybe_transfer_disconnected_host(db, group)
@@ -69,6 +71,8 @@ def authorize(socket, group_id, value=None):
 
 
 def broadcast(group_id, member):
+    if member.get('role') == 'spectator':
+        return
     # Coalesce each player's latest position instead of queuing obsolete mouse trails.
     for peer in rooms.get(group_id, ()):
         if peer.member['user_id'] != member['user_id']:
@@ -89,6 +93,10 @@ async def write_updates(peer):
                 data = await run_in_threadpool(read_snapshot, peer.socket, peer.socket.path_params['group_id'])
             except HTTPException:
                 await peer.socket.close(code=1008); return
+            own = next(member for member in data['members'] if member['user_id'] == data['user_id'])
+            peer.member = own
+            players = {member['user_id'] for member in data['members'] if member['role'] == 'player' and member['status'] == 'active'}
+            members = [member for member in members if member['user_id'] in players]
             await asyncio.wait_for(peer.socket.send_json({'type': 'state', 'snapshot': data}), 3)
         if members:
             await asyncio.wait_for(peer.socket.send_json({'type': 'presence', 'members': members}), 3)
@@ -142,10 +150,11 @@ async def stream_presence(socket: WebSocket, group_id: str):
                 if any(len(key) > 80 for key in payload.entry):
                     await socket.close(code=1008); break
                 value = {**payload.model_dump(mode='json'), 'updated_at': time.time()}
-                peer.member = {**peer.member, 'online': True, 'focus': payload.focus, 'presence': value}
+                if peer.member['role'] == 'player':
+                    peer.member = {**peer.member, 'online': True, 'focus': payload.focus, 'presence': value}
             if current - checked >= 2:
                 member, _ = await run_in_threadpool(authorize, socket, group_id, peer.member.get('presence'))
-                peer.member = {**peer.member, 'name': member['name']}
+                peer.member = member
                 checked = current
             if raw is not None:
                 broadcast(group_id, peer.member)

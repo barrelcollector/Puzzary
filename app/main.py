@@ -9914,10 +9914,11 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
 
 
 @app.get('/groups/{group_id}')
-def group_invite(group_id: str, db: Session = Depends(get_db)):
+def group_invite(group_id: str, spectator: bool | None = None, db: Session = Depends(get_db)):
     from app.groups import group_for
     group = group_for(db, group_id)
-    return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}', status_code=303)
+    role = f'&spectator={int(spectator)}' if spectator is not None else ''
+    return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}{role}', status_code=303)
 
 
 @app.get("/offline", response_class=HTMLResponse)
@@ -10118,7 +10119,7 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
             raise HTTPException(404, 'Puzzle not found')
         if guests_allowed(db, group):
             try:
-                user = require_group_user(request, db, group)
+                user = require_group_user(request, db, group, spectator=request.query_params.get('spectator') == '1')
             except HTTPException as error:
                 if error.status_code not in {401, 423}:
                     raise

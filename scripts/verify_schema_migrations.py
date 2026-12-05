@@ -97,7 +97,7 @@ def child_check(scenario: str) -> None:
             "last_lifecycle_event_at", "last_lifecycle_event_hash",
             "last_mapping_sync_at", "last_mapping_status", "last_mapping_message",
         } <= identity_columns
-        assert {"join_locked", "edits_paused"} <= {
+        assert {"join_locked", "edits_paused", "allow_spectators"} <= {
             column["name"] for column in inspect(engine).get_columns("group_solves")
         }
         assert "role" in {column["name"] for column in inspect(engine).get_columns("group_members")}
@@ -115,7 +115,7 @@ def child_check(scenario: str) -> None:
             assert db.scalar(select(WordBankWord).join(DictionaryWord).where(DictionaryWord.display_text == "Preserved")) is not None
 
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0012_puzzle_thumbnails"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0013_group_spectators"
     schema = inspect(engine)
     assert "ix_puzzles_created_at_id" in {index["name"] for index in schema.get_indexes("puzzles")}
     assert "ix_dictionary_word_tag_links_tag_id" in {

@@ -110,8 +110,16 @@ try:
             owners = data['state'].get('_attribution',{}).get('owners',{})
             assert owners,kind
             assert all('value' not in owner and 'answer' not in owner for owner in owners.values()),kind
+            joined = contexts[2].request.post(base+'/api/groups/join', data={'code':info['code'], 'spectator':True})
+            assert joined.ok, (kind, joined.text())
+            watched = joined.json()
+            assert watched['role'] == 'spectator' and watched['state'] == data['state'], kind
+            assert watched['context']['participants'] == [ids[0], ids[1]], kind
+            assert contexts[2].request.post(endpoint+'/actions', data={
+                'action_id':str(uuid.uuid4()), 'revision':watched['revision'], 'kind':'check',
+            }).status == 403, kind
             assert host.request.post(endpoint+'/close',data={}).ok
-        print(f'All {len(generated)} modules report typed, timestamped attribution without embedding answer values.')
+        print(f'All {len(generated)} modules report safe attribution and provide a read-only late-join snapshot.')
 
         # Colors remain unique/stable for late joins, and departed contributors retain credit.
         color_info = host.request.post(base+'/api/puzzles/all-takuzu/groups',data={}).json()

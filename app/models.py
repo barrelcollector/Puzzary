@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Table, Text, UniqueConstraint, false, func
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Table, Text, UniqueConstraint, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -629,6 +629,7 @@ class GroupSolve(Base):
     allow_guests: Mapped[bool] = mapped_column(Boolean, default=False)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     public_lobby: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_spectators: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     join_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     edits_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     closed: Mapped[bool] = mapped_column(Boolean, default=False)

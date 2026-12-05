@@ -324,6 +324,21 @@ pointers aligned across independent zoom, scrolling, resizing, fullscreen, and
 pixel-density differences. Grid modules can omit this hook and keep the standard
 cell-relative pointer behavior.
 
+Group snapshots include the viewer's `role` (`player` or `spectator`).
+`context.participants` contains active player IDs only. Use it for zones,
+turns, scoring and contribution eligibility. Core rejects gameplay actions
+from spectators and omits their focus and pointers from player presence.
+The same `apply(state, snapshot)` callback renders the authoritative board for
+late joins, live updates and reconnects.
+
+Core normally makes the entire board inert while watching. A module can
+implement `setReadOnly(readOnly)` on its adapter to keep local-only
+view controls usable while spectating. This hook must synchronously disable
+gameplay input, including keyboard and pointer handlers, cancel pending
+edits and drags, and leave only local actions such as zoom or pan available.
+Do not send local view changes to other participants. Core retains full
+board locking while loading, moving between puzzles or after losing access.
+
 ### Social preview artwork
 
 Modules may set `PuzzleType.social_preview_artwork` to a callable that receives
