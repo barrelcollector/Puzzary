@@ -100,8 +100,15 @@ try:
             info = host.request.post(base+f'/api/puzzles/all-{kind}/groups', data={}).json()
             endpoint = base+'/api/groups/'+info['id']
             assert player.request.post(base+'/api/groups/join', data={'code':info['code']}).ok
+            created = host.request.post(endpoint+'/teams', data={'action':'create','name':'Puzzle partners'})
+            assert created.ok, (kind, created.text())
+            team_id = created.json()['teams'][0]['id']
+            assigned = host.request.post(endpoint+'/teams', data={
+                'action':'assign','participant_id':ids[0],'team_id':team_id,
+            })
+            assert assigned.ok, (kind, assigned.text())
             changes, action_kind, target = attribution_change(kind,item)
-            response = host.request.post(endpoint+'/actions',data={'action_id':str(uuid.uuid4()),'revision':0,
+            response = host.request.post(endpoint+'/actions',data={'action_id':str(uuid.uuid4()),'revision':assigned.json()['revision'],
                 'puzzle_id':info['puzzle_id'],'kind':action_kind,'target':target,'changes':changes})
             assert response.ok,(kind,response.text())
             data = response.json()
@@ -115,11 +122,12 @@ try:
             watched = joined.json()
             assert watched['role'] == 'spectator' and watched['state'] == data['state'], kind
             assert watched['context']['participants'] == [ids[0], ids[1]], kind
+            assert watched['context']['team_by_participant'] == {str(ids[0]):team_id}, kind
             assert contexts[2].request.post(endpoint+'/actions', data={
                 'action_id':str(uuid.uuid4()), 'revision':watched['revision'], 'kind':'check',
             }).status == 403, kind
             assert host.request.post(endpoint+'/close',data={}).ok
-        print(f'All {len(generated)} modules report safe attribution and provide a read-only late-join snapshot.')
+        print(f'All {len(generated)} modules support teams, safe attribution, and read-only late-join snapshots.')
 
         # Colors remain unique/stable for late joins, and departed contributors retain credit.
         color_info = host.request.post(base+'/api/puzzles/all-takuzu/groups',data={}).json()

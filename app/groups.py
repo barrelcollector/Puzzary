@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
-from app import group_history
+from app import group_history, group_teams
 from app.database import get_db
 from app.models import GroupSolve, GroupMember, GroupAction, Puzzle, User
 from app.puzzles import get_puzzle_type, list_puzzle_types
@@ -227,6 +227,7 @@ def public_lobby_items(db, q='', puzzle_type='', available='any', password='any'
             'host_name': host.display_name,
             'players': player_count,
             'spectators': spectator_count,
+            'team_count': len(group.teams),
             'spectator_capacity': SPECTATOR_LIMIT,
             'spectator_joinable': group.allow_spectators and not locked and spectator_count < SPECTATOR_LIMIT,
             'capacity': limit,
@@ -392,6 +393,7 @@ def presence_members(db, group, user):
         participant_id(member) == user.id and member.status == 'active' and member.role == 'spectator'
         for member, _ in rows
     )
+    assignments = group_teams.membership(group.teams)
     for color_index, (member, account) in enumerate(rows):
         if member.status != 'active' and not moderator:
             continue
@@ -401,6 +403,7 @@ def presence_members(db, group, user):
         result.append({'user_id': participant_id(member), 'name': account.display_name if account else member.guest_name,
                        'guest': account is None, 'status': member.status,
                        'role': member.role or 'player',
+                       'team_id': assignments.get(participant_id(member)) if member.status == 'active' and member.role == 'player' else None,
                        'color': participant_color(color_index), 'marker': color_index + 1,
                        'online': online, 'focus': member.focus if online and member.role == 'player' else '',
                        'presence': value if fresh and member.status == 'active' and member.role == 'player' else {}})
@@ -488,6 +491,7 @@ def maybe_transfer_disconnected_host(db, group):
     departing_user_id = group.host_id
     if host_member and host_member.status == 'active':
         host_member.status = 'left'
+        remove_team_assignment(group, host_member)
         host_member.focus = ''
         host_member.presence = None
     return transfer_after_departure(db, group, departing_user_id, reason='disconnected')
@@ -518,10 +522,16 @@ def clear_member_presence(member):
 
 
 def collaboration_context(db, group):
-    return {'participants': [participant_id(m) for m in db.scalars(
+    participants = list(map(participant_id, db.scalars(
         select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.status == 'active',
-                                  GroupMember.role == 'player')
-        .order_by(GroupMember.id))]}
+                                  GroupMember.role == 'player').order_by(GroupMember.id)
+    )))
+    return group_teams.context(group.teams, participants)
+
+
+def remove_team_assignment(group, member):
+    if group.teams:
+        group.teams = group_teams.remove_participant(group.teams, participant_id(member))
 
 
 def record_moderation_event(db, group, user, target: str, changes: dict[str, str]) -> None:
@@ -616,7 +626,7 @@ def snapshot(db, group, user):
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if not plugin or not plugin.collaboration: raise HTTPException(410, 'Collaboration plugin is unavailable')
     context = collaboration_context(db, group)
-    found, total = plugin.progress_counter({**group.state, '_participants': context['participants']}, puzzle.solution_payload)
+    found, total = plugin.progress_counter(group_teams.progress_state(group.state, context), puzzle.solution_payload)
     members = db.execute(select(GroupMember, User).outerjoin(User, GroupMember.user_id == User.id)
                          .where(GroupMember.group_id == group.id).order_by(GroupMember.id)).all()
     actions = group_history.actions_for_visit(db, group)
@@ -657,6 +667,7 @@ def snapshot(db, group, user):
             'puzzle_epoch': group.puzzle_started_revision,
             'state': public_state, 'found_count': found, 'expected_count': total,
             'context': context,
+            'teams': context['teams'],
             'completion_message': puzzle.completion_message or '',
             'completed': total > 0 and found == total,
             'puzzle_revision': group.revision_number,
@@ -755,6 +766,8 @@ def join_group(payload: Join, request: Request, db: Session = Depends(get_db)):
         member = GroupMember(group_id=group.id, user_id=user.id)
         db.add(member)
     member.role = role
+    if role == 'spectator':
+        remove_team_assignment(group, member)
     member.status = 'pending' if group.approval_required and user.id != group.host_id else 'active'
     member.seen_at = now()
     maybe_transfer_disconnected_host(db, group)
@@ -876,11 +889,12 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         raise HTTPException(413, 'Group patch is too large')
     if any(len(k) > 80 or len(v) > plugin.collaboration_value_limit for k, v in payload.changes.items()):
         raise HTTPException(422, 'Cell value too long')
+    context = collaboration_context(db, group)
     action = {
         **payload.model_dump(mode='json'),
         '_actor': user.id,
         '_can_moderate': can_manage_group(user, group),
-        **collaboration_context(db, group),
+        **context,
     }
     before_state = deepcopy(group.state)
     reversed_action = None
@@ -939,7 +953,7 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
                        changes=changed, contributions=contributions, created_at=created_at,
                        undo_data=undo_data, reverts_revision=reversed_action.revision if reversed_action else None,
                        completion_change=group_history.completion_change(
-                           plugin, before_state, state, action['participants'], puzzle.solution_payload,
+                           plugin, before_state, state, context, puzzle.solution_payload,
                        )))
     group_history.trim_history(db, group.id)
     db.commit()
@@ -969,6 +983,25 @@ def update_presence(group_id: str, payload: Presence, request: Request, db: Sess
     return {'members': members}
 
 
+@router.post('/api/groups/{group_id}/teams')
+def manage_group_teams(group_id: str, payload: group_teams.TeamChange, request: Request,
+                       db: Session = Depends(get_db)):
+    """Create, edit, remove or assign teams within one shared puzzle session."""
+    user = core().require_api_user(request, db)
+    group = group_for(db, group_id, True)
+    writable(group)
+    if not can_moderate_session(db, group, user):
+        raise HTTPException(403, 'Group moderation permission required')
+    participants = collaboration_context(db, group)['participants']
+    updated = group_teams.apply_change(group.teams, participants, payload)
+    if updated != group.teams:
+        group.teams = updated
+        record_moderation_event(db, group, user, 'teams', {'action': payload.action})
+        db.commit()
+        publish_state_change(group.id)
+    return settings_result(db, group, user)
+
+
 @router.post('/api/groups/{group_id}/members')
 def manage_member(group_id: str, payload: MemberControl, request: Request, db: Session = Depends(get_db)):
     user = core().require_api_user(request, db)
@@ -987,6 +1020,7 @@ def manage_member(group_id: str, payload: MemberControl, request: Request, db: S
         record_moderation_event(db, group, user, str(payload.user_id), {'action': 'approved', 'role': member.role})
     elif payload.action in {'kick', 'remove'}:
         member.status = 'removed' if payload.action == 'remove' else 'left'
+        remove_team_assignment(group, member)
         member.focus = ''; member.presence = None; member.seen_at = None
         record_moderation_event(db, group, user, str(payload.user_id), {
             'action': 'removed' if payload.action == 'remove' else 'kicked',
@@ -999,6 +1033,8 @@ def manage_member(group_id: str, payload: MemberControl, request: Request, db: S
             return settings_result(db, group, user)
         require_role_slot(db, group, payload.action)
         member.role = payload.action
+        if member.role == 'spectator':
+            remove_team_assignment(group, member)
         clear_member_presence(member)
         record_moderation_event(db, group, user, str(payload.user_id), {'action': 'role', 'role': payload.action})
     db.commit()
@@ -1034,6 +1070,7 @@ def leave_group(group_id: str, request: Request, db: Session = Depends(get_db)):
     member = member_for(db, group, user, active=False)
     was_host = not getattr(user, 'is_guest', False) and user.id == group.host_id
     if member.status != 'removed': member.status = 'left'
+    remove_team_assignment(group, member)
     member.focus = ''; member.seen_at = None; member.presence = None
     host_change = transfer_after_departure(db, group, user.id, reason='left', connected_only=False) if was_host else None
     db.commit()
@@ -1091,6 +1128,7 @@ def group_settings(group_id: str, payload: GroupOptions, request: Request, db: S
             member.seen_at = None
             if member.status != 'removed':
                 member.status = 'left'
+            remove_team_assignment(group, member)
     puzzle = db.get(Puzzle, group.puzzle_id)
     plugin = get_puzzle_type(puzzle.puzzle_type)
     previous = group.state

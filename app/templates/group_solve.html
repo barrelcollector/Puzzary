@@ -21,6 +21,29 @@
       <div id="group-contribution-list" class="group-contribution-list" role="list"></div>
       <p id="group-contribution-empty" class="muted">No contributions yet.</p>
     </details>
+    <details id="group-teams" hidden>
+      <summary>Teams</summary>
+      <ul id="group-team-summary" aria-label="Team sizes"></ul>
+      <div id="group-team-manager" hidden>
+        <p class="muted">Teams share the same puzzle and progress.</p>
+        <form data-team-action="create">
+          <label>New team name <input name="name" required maxlength="40"></label>
+          <label>Player capacity <input name="capacity" type="number" min="1" max="50" placeholder="Any"></label>
+          <label>Team color <input name="color" pattern="#[a-fA-F0-9]{6}" placeholder="#336699"></label>
+          <button type="submit">Create team</button>
+        </form>
+        <div id="group-team-editors"></div>
+        <form data-team-action="assign" id="group-team-assign" hidden>
+          <label>Player to assign <select name="participant_id" aria-label="Player to assign" required></select></label>
+          <label>Destination team <select name="team_id" aria-label="Destination team"></select></label>
+          <button type="submit">Assign player</button>
+        </form>
+        <form data-team-action="balance" id="group-team-balance" hidden>
+          <button type="submit" class="ghost-button">Redistribute all players</button>
+        </form>
+      </div>
+      <p id="group-team-message" role="status"></p>
+    </details>
     <details id="group-history">
       <summary>Activity history</summary>
       <div class="group-tools">
@@ -104,6 +127,9 @@
   .group-public-note { flex-basis: 100%; max-width: 640px; color: var(--muted); }
   .group-members { display: flex; gap: 8px; flex-wrap: wrap; }
   .group-member { padding: 6px 8px; border: 1px solid #cbd5d0; border-left: 5px solid var(--player-color,#cbd5d0); border-radius: 4px; }
+  .group-team-name { display: inline-block; margin-inline-start: .35em; overflow-wrap: anywhere; }
+  .group-team-swatch { display: inline-block; inline-size: .8em; block-size: .8em; border-radius: 50%; border: 1px solid currentColor; margin-inline-end: .2em; }
+  #group-team-summary { padding-inline-start: 1.3em; overflow-wrap: anywhere; }
   .group-member button { margin-left: 6px; padding: 3px 6px; }
   #group-solve button { width: auto; flex: 0 0 auto; }
   .group-member button { display: inline-block; }

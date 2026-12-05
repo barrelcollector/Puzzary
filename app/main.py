@@ -3986,7 +3986,10 @@ def group_puzzle_complete(db: Session, group, puzzle: Puzzle) -> bool:
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if state is None or plugin is None:
         return False
-    found, total = plugin.progress_counter(state, puzzle.solution_payload)
+    from app.group_teams import progress_state
+    from app.groups import collaboration_context
+
+    found, total = plugin.progress_counter(progress_state(state, collaboration_context(db, group)), puzzle.solution_payload)
     return total > 0 and found >= total
 
 

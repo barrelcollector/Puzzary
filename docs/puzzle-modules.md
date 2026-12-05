@@ -362,6 +362,26 @@ Optional templates use the module slug:
 
 Without a custom play template, Puzzary falls back to a simple prompt and answer form. Without a custom solution template, admins see the raw solution payload.
 
+## Cooperative Group Solve teams
+
+Core handles teams for any module that supports Group Solve. The collaboration
+action contains the existing active player IDs in `participants`, the team
+definitions in `teams`, and an ID-to-team map in `team_by_participant`. Each
+team has a stable `id`, `name`, optional `color` and `capacity`, and active
+`participant_ids`. Unassigned players are omitted from the map. Spectators
+are omitted from all player lists. The progress counter receives the matching
+underscore-prefixed fields. Treat these values as read-only context and keep
+team assignments out of puzzle state.
+
+Group snapshots expose the same context to browser adapters.
+`POST /api/groups/{group_id}/teams` accepts `create`, `update`, `remove`,
+`assign`, or `balance`. An assignment uses the same participant ID exposed
+by the group roster. A null team ID clears an assignment.
+
+Modules can use team membership when calculating optional workload assignments
+or zone access. Color retains its installed module’s Progressive Reveal
+behavior. One coloring zone per team depends on the Color module’s zone support.
+
 ## Shared action history
 
 Group Solve records a solution-free activity feed for every collaboration

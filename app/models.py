@@ -750,6 +750,7 @@ class GroupSolve(Base):
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     cell_versions: Mapped[dict] = mapped_column(JSON, default=dict)
     puzzle_states: Mapped[dict] = mapped_column(JSON, default=dict)
+    teams: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     puzzle_state_revisions: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     puzzle_started_revision: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
