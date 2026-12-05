@@ -172,6 +172,10 @@ rollback is the previous image **plus** its matching database and file backup.
 
 ## Database backup
 
+Use [Admin → Backups](server-backups.md) to create and restore encrypted
+application archives from the browser. Keep a separate database dump and
+appdata backup for upgrades, larger installations, and disaster recovery.
+
 Choose a backup directory outside `./data/postgres`. Substitute the database
 name and user from your `.env` file without putting a password on the command
 line.

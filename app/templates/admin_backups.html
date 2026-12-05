@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Server backups · {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="admin-shell admin-layout-{{ admin_layout }}" data-admin-layout="{{ admin_layout }}">
+  {% include "admin_nav.html" %}
+  <div class="admin-main">
+<section class="panel">
+  <h1>Server backups</h1>
+  <p>Keep an encrypted copy of your puzzles, accounts, settings, history, and uploaded photos. Keep the backup passphrase and the server’s session secret separately in a safe place.</p>
+  {% if notice == "created" %}<p role="status">Backup created. Download it under Saved backups.</p>{% endif %}
+  {% if notice == "deleted" %}<p role="status">Backup deleted.</p>{% endif %}
+  {% if notice == "schedule" %}<p role="status">Backup schedule saved.</p>{% endif %}
+</section>
+
+{% if preview %}
+<section class="panel">
+  <h2>Restore preview</h2>
+  <p>Integrity verified. This backup was created on {{ preview.created_at }} by Puzzary {{ preview.version }}.</p>
+  <p>{{ preview.photos }} uploaded photo{{ "" if preview.photos == 1 else "s" }}. Restoring replaces database records, including accounts and settings, and signs users out. The target address is preserved.</p>
+  {% if preview.conflicts %}
+    <h3>Restore blocked</h3>
+    <p>This instance has existing content or multiple accounts. Set up a clean compatible instance before restoring.</p>
+    <ul>{% for name, count in preview.conflicts.items() %}<li>{{ name | replace('_', ' ') | title }} ({{ count }})</li>{% endfor %}</ul>
+  {% endif %}
+  <details>
+    <summary>Records in this backup</summary>
+    <ul>{% for name, count in preview.records | dictsort %}<li>{{ name | replace('_', ' ') | title }} ({{ count }})</li>{% endfor %}</ul>
+  </details>
+  {% if not preview.conflicts %}
+    <p>Use a local administrator password from the backup to sign in after restoration. A recovery backup is saved before the replacement begins.</p>
+    <form method="post" action="/admin/backups/restore" data-backup-operation="Restoring and validating records…">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="ticket" value="{{ preview.ticket }}">
+      <label>Backup passphrase <input type="password" name="passphrase" required minlength="12" maxlength="256" autocomplete="off"></label>
+      <label>Type RESTORE to confirm <input name="confirmation" required maxlength="16" autocomplete="off"></label>
+      <button type="submit" class="danger-button">Restore this instance</button>
+      <p role="status" data-backup-status></p>
+    </form>
+  {% endif %}
+  <a href="/admin/backups">Back to backups</a>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Create a backup</h2>
+  <form method="post" action="/admin/backups/create" data-backup-operation="Reading and encrypting the backup…">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Backup passphrase <input type="password" name="passphrase" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+    <button type="submit">Create encrypted backup</button>
+    <p role="status" data-backup-status></p>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Scheduled backups</h2>
+  <form method="post" action="/admin/backups/schedule">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label><input type="checkbox" name="enabled" value="true" {% if schedule.enabled %}checked{% endif %}> Create an encrypted backup each day</label>
+    <label>Hour in UTC (0–23) <input type="number" name="hour" min="0" max="23" value="{{ schedule.hour }}" required></label>
+    <label>Scheduled backups to keep <input type="number" name="keep" min="1" max="30" value="{{ schedule.keep }}" required></label>
+    <label>New backup passphrase <input type="password" name="passphrase" minlength="12" maxlength="256" autocomplete="new-password"></label>
+    <p class="muted">Set a passphrase when enabling the schedule. Leave it blank to keep the current one when changing the hour or retention.</p>
+    <button type="submit">Save backup schedule</button>
+  </form>
+  {% if result %}
+    <p role="status">Last scheduled backup on {{ result.day }} UTC · {{ result.status | title }}{% if result.detail %}. {{ result.detail }}{% endif %}</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Saved backups</h2>
+  {% if archives %}
+  <ul>
+    {% for archive in archives %}
+    <li>
+      <div class="action-row">
+        <a href="/admin/backups/files/{{ archive.name }}" download>{{ archive.name }}</a>
+        <small class="muted">{{ (archive.size / 1048576) | round(2) }} MiB</small>
+        <details>
+          <summary>Delete file</summary>
+          <form method="post" action="/admin/backups/files/{{ archive.name }}/delete">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="danger-button">Delete this backup file</button>
+          </form>
+        </details>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+    <p>No backups saved yet.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Restore from a backup</h2>
+  <p>Restore into a clean instance with the same schema, session secret, and installed plugin versions. Previewing checks the file before any data is replaced.</p>
+  <form method="post" action="/admin/backups/preview" enctype="multipart/form-data" data-backup-operation="Uploading and verifying the backup…">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Encrypted backup file <input type="file" name="archive" accept=".pzyb,application/octet-stream" required></label>
+    <label>Backup passphrase <input type="password" name="passphrase" required minlength="12" maxlength="256" autocomplete="off"></label>
+    <button type="submit">Preview restore</button>
+    <p role="status" data-backup-status></p>
+  </form>
+</section>
+{% endif %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/backups.js" defer></script>{% endblock %}

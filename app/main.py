@@ -51,6 +51,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload, with_expression
 
+from app import backup_admin
 from app.content import THEMES
 from app.transport import load_transport_config
 from app.clues import properties_with_clues, stored_definition_clues
@@ -301,6 +302,7 @@ from app.permission_admin import router as permission_router
 app.include_router(permission_router)
 app.include_router(native_auth.router)
 app.include_router(core_updates.router)
+app.include_router(backup_admin.router)
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
 for plugin in list_puzzle_types():
@@ -440,10 +442,14 @@ async def startup() -> None:
     app.state.notification_task = asyncio.create_task(puzzle_notifications.notification_loop())
     app.state.registration_cleanup_task = asyncio.create_task(registration_cleanup_loop())
     app.state.core_update_task = asyncio.create_task(core_updates.check_loop())
+    app.state.backup_task = asyncio.create_task(backup_admin.backup_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    backup_task = getattr(app.state, "backup_task", None)
+    if backup_task is not None:
+        backup_task.cancel()
     update_task = getattr(app.state, "core_update_task", None)
     if update_task is not None:
         update_task.cancel()
