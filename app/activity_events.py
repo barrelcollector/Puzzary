@@ -69,7 +69,7 @@ def record_puzzle_event(
     return event
 
 
-def record_progress_transition(db, puzzle, user_id: int | None, plugin, before: dict, after: dict) -> None:
+def record_progress_transition(db, puzzle, user_id: int | None, plugin, before: dict, after: dict) -> bool:
     before_found, before_total = plugin.progress_counter(before or {}, puzzle.solution_payload)
     after_found, after_total = plugin.progress_counter(after or {}, puzzle.solution_payload)
     if after != before:
@@ -80,3 +80,4 @@ def record_progress_transition(db, puzzle, user_id: int | None, plugin, before: 
             {"found_count": after_found, "expected_count": after_total},
             once_per_run=True,
         )
+    return after_total > 0 and after_found >= after_total

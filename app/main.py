@@ -303,6 +303,9 @@ app.include_router(permission_router)
 app.include_router(native_auth.router)
 app.include_router(core_updates.router)
 app.include_router(backup_admin.router)
+from app import completion_rewards
+app.include_router(completion_rewards.router)
+templates.env.globals['reward_csrf'] = native_auth.csrf_token
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
 for plugin in list_puzzle_types():
@@ -12745,6 +12748,7 @@ def sync_offline_progress(
     puzzle_id: str,
     payload: OfflineProgressSync,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ) -> dict:
     user = require_api_user(request, db)
@@ -12763,7 +12767,7 @@ def sync_offline_progress(
             "puzzle_version": current_version,
         })
     db.scalar(select(User).where(User.id == user.id).with_for_update())
-    progress = progress_record_for_user(db, puzzle, user, create=True)
+    progress = progress_record_for_user(db, puzzle, user)
     current_revision = progress_revision(progress)
     if not payload.force and payload.base_revision != current_revision:
         server = progress_response(puzzle, user, progress)
@@ -12772,6 +12776,7 @@ def sync_offline_progress(
             "message": "Progress changed on another device while this copy was offline.",
             "server_progress": server.model_dump(),
         })
+    progress = progress_record_for_user(db, puzzle, user, create=True)
     permitted = {
         field: getattr(payload.progress, field)
         for field in puzzle_type.offline_progress_fields
@@ -12784,7 +12789,8 @@ def sync_offline_progress(
         progress.progress_payload = puzzle_type.progress_merger(normalized_payload, puzzle.solution_payload, before)
     else:
         progress.progress_payload = puzzle_type.progress_normalizer(normalized_payload, puzzle.solution_payload)
-    record_progress_transition(db, puzzle, user.id, puzzle_type, before, progress.progress_payload)
+    if record_progress_transition(db, puzzle, user.id, puzzle_type, before, progress.progress_payload) and completion_rewards.award(db, puzzle, user):
+        response.headers["X-Puzzary-Rewards-Earned"] = "1"
     db.commit()
     db.refresh(progress)
     return {
@@ -12799,6 +12805,7 @@ def save_progress(
     puzzle_id: str,
     payload: PuzzleProgressUpdate,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ) -> PuzzleProgressResponse:
     user = require_api_user(request, db)
@@ -12816,7 +12823,8 @@ def save_progress(
         if puzzle_type.progress_merger else puzzle_type.progress_normalizer(payload, puzzle.solution_payload)
     )
     if not getattr(user, "is_guest_link", False):
-        record_progress_transition(db, puzzle, user.id, puzzle_type, before, progress.progress_payload)
+        if record_progress_transition(db, puzzle, user.id, puzzle_type, before, progress.progress_payload) and completion_rewards.award(db, puzzle, user):
+            response.headers["X-Puzzary-Rewards-Earned"] = "1"
     db.commit()
     db.refresh(progress)
     return progress_response(puzzle, user, progress)
@@ -12827,6 +12835,7 @@ def play_action(
     puzzle_id: str,
     payload: PuzzlePlayAction,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ) -> dict:
     user = require_api_user(request, db)
@@ -12876,7 +12885,8 @@ def play_action(
                 {"target": payload.target or "solution", "scope": "entry" if payload.kind == "reveal_entry" else "solution"},
                 once_per_run=True,
             )
-        record_progress_transition(db, puzzle, user.id, puzzle_type, before, state)
+        if record_progress_transition(db, puzzle, user.id, puzzle_type, before, state) and completion_rewards.award(db, puzzle, user):
+            response.headers["X-Puzzary-Rewards-Earned"] = "1"
     db.commit()
     return state
 
@@ -12922,6 +12932,7 @@ def submit_attempt(
     puzzle_id: str,
     payload: PuzzleAttemptCreate,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ) -> PuzzleAttemptResponse:
     user = require_api_user(request, db)
@@ -12936,7 +12947,7 @@ def submit_attempt(
     if payload.user_id is not None and payload.user_id != user.id:
         require_permission(user,'puzzles.progress.any')
     user_id = payload.user_id if payload.user_id is not None else user.id
-    return submit_puzzle_attempt(puzzle_id, payload.answer, user_id, db)
+    return submit_puzzle_attempt(puzzle_id, payload.answer, user_id, db, response)
 
 
 def submit_puzzle_attempt(
@@ -12944,6 +12955,7 @@ def submit_puzzle_attempt(
     answer: str,
     user_id: int | None,
     db: Session,
+    response: Response | None = None,
 ) -> PuzzleAttemptResponse:
     puzzle = db.get(Puzzle, puzzle_id)
     if puzzle is None:
@@ -12977,6 +12989,9 @@ def submit_puzzle_attempt(
             {"matched_count": matched_count, "expected_count": expected_count},
             once_per_run=True,
         )
+        earner = db.get(User, user_id) if user_id is not None else None
+        if completion_rewards.award(db, puzzle, earner) and response is not None:
+            response.headers["X-Puzzary-Rewards-Earned"] = "1"
     db.commit()
     return PuzzleAttemptResponse(
         is_correct=is_correct,

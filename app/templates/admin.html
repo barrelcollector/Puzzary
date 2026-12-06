@@ -212,6 +212,7 @@
       {% if selected_series %}
         <section class="panel">
           <h2>Edit {{ selected_series.title }}</h2>
+          <a class="ghost-link" href="/admin/rewards/series/{{ selected_series.id }}">Completion reward</a>
           <form method="post" action="/admin/series/{{ selected_series.id }}">
             <label>Title <input name="title" maxlength="160" value="{{ selected_series.title }}" required></label>
             <label>Description <textarea name="description" rows="3" maxlength="2000">{{ selected_series.description }}</textarea></label>
@@ -463,6 +464,7 @@
             <div class="action-row">
               <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Open</a>
               {% if can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a> <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions">Version history</a>{% endif %}
+              {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/rewards/puzzle/{{ puzzle.id }}">Completion reward</a>{% endif %}
               {% if current_user.can('puzzles.export') %}<a class="ghost-link" href="/api/puzzles/{{ puzzle.id }}/export">Export</a>{% endif %}
               {% if publication_state in ['draft', 'scheduled'] and can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
                 <form method="post" action="/admin/puzzles/{{ puzzle.id }}/publish"><button type="submit" class="ghost-button">Publish now</button></form>
@@ -560,6 +562,9 @@
         {% if not is_edit %}data-creation-form{% endif %}
       >
         <h2>Puzzle Details</h2>
+        {% if is_edit and can_owned(current_user,'puzzles','metadata',selected_puzzle.created_by_id) %}
+          <p><a class="ghost-link" href="/admin/rewards/puzzle/{{ selected_puzzle.id }}">Completion reward</a></p>
+        {% endif %}
         <label>
           Puzzle type
           <select name="puzzle_type" required data-manual-puzzle-type>

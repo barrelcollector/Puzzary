@@ -214,6 +214,12 @@ def authorize_request(request, db, user, administrative=False):
         require(user,ROUTE_PERMISSIONS[name]); return
     if path.startswith('/account/') or path in ['/account','/login','/logout','/password/setup']:
         return
+    if path.startswith('/admin/rewards/'):
+        if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
+            raise HTTPException(403, 'Puzzle metadata permission required')
+        return
+    if path in ['/rewards', '/api/rewards', '/web/rewards/reveal']:
+        require(user, 'library.view'); return
     if path == '/collections' or path.startswith('/collections/'):
         require(user, 'library.view'); return
     if path == '/offline':

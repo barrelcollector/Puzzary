@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Completion reward · {{ item.title }}{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <a class="ghost-link" href="{{ back }}">Back to {{ scope }} editor</a>
+  <h1>Completion reward</h1>
+  <p>{{ item.title }}</p>
+  <form method="post" enctype="multipart/form-data" data-web-form>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Reward message <textarea name="message" maxlength="2000" rows="4">{{ reward.message if reward else '' }}</textarea></label>
+    <label>Reward image <input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label>
+    <label>Image description <input name="alt_text" value="{{ reward.alt_text if reward else '' }}" maxlength="250"
+      placeholder="Describe the image for players who cannot see it"></label>
+    {% if reward and reward.image %}
+      <label><input type="checkbox" name="remove_image" value="true"> Remove the current image</label>
+    {% endif %}
+    <div class="action-row">
+      <button type="submit" name="action" value="save">Save reward</button>
+      {% if reward and (reward.message or reward.image) %}
+      <button type="submit" name="action" value="clear" class="ghost-button" formnovalidate>Remove reward</button>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{% if reward and (reward.message or reward.image) %}
+<section class="panel reward-card">
+  <h2>Saved preview</h2>
+  {% if reward.message %}<p>{{ reward.message }}</p>{% endif %}
+  {% if reward.image %}<img src="{{ request.url.path }}/image" alt="{{ reward.alt_text }}">{% endif %}
+</section>
+{% endif %}
+{% endblock %}

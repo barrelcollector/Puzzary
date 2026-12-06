@@ -79,7 +79,7 @@ os.environ.update({
 
 from app.database import Base, SessionLocal, engine
 from app.main import SESSION_SECRET, hash_password
-from app.models import Puzzle, PuzzleProgress, User
+from app.models import CompletionReward, EarnedReward, Puzzle, PuzzleProgress, User
 from app.permissions import initialize_permissions
 
 
@@ -106,6 +106,8 @@ with SessionLocal() as db:
         Puzzle(id="offline-hidden", title="Offline Hidden", puzzle_metadata={"visibility": "unlisted"}, **common),
         Puzzle(id="offline-disabled", title="Offline Disabled", puzzle_metadata={"offline_disabled": True}, **common),
         Puzzle(id="offline-scheduled", title="Offline Scheduled", puzzle_metadata={}, publish_at=datetime.now(timezone.utc) + timedelta(days=1), **common),
+        Puzzle(id="offline-reward", title="Offline Reward", puzzle_metadata={}, **common),
+        CompletionReward(scope="puzzle", scope_id="offline-reward", message="Offline solve accepted"),
     ])
     db.commit()
 
@@ -115,10 +117,14 @@ def session_cookie(user_id: int) -> str:
     return TimestampSigner(SESSION_SECRET).sign(payload).decode()
 
 
-server = subprocess.Popen(
-    [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8823"],
-    cwd=ROOT, env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-)
+def start_server():
+    return subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8823"],
+        cwd=ROOT, env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+server = start_server()
 try:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
@@ -147,6 +153,7 @@ try:
         cached_text = page.evaluate("""async () => { let text=''; for (const name of await caches.keys()) { const cache=await caches.open(name); for (const request of await cache.keys()) text += await (await cache.match(request)).clone().text(); } return text; }""")
         assert "NEVER_CACHE_THIS_SOLUTION" not in cached_text
         assert "Admin Solution" not in cached_text
+        assert "Offline solve accepted" not in cached_text
         assert "downloaded-board" in cached_text
 
         assert desktop.request.get(BASE + "/api/puzzles/offline-protected/offline-package").status == 423
@@ -216,6 +223,40 @@ try:
         page.goto(BASE + "/puzzles/offline-public", wait_until="domcontentloaded")
         assert page.locator("[data-offline-value]").input_value() == "other-device"
         desktop.set_offline(False)
+        page.goto(BASE + "/puzzles/offline-reward")
+        page.locator("[data-offline-download]").click()
+        page.wait_for_function("document.querySelector('[data-offline-download]').dataset.downloaded === 'true'")
+        # Disconnect the isolated server as well as the page so worker fetches cannot reach it.
+        server.terminate()
+        server.wait(timeout=10)
+        desktop.set_offline(True)
+        page.goto(BASE + "/puzzles/offline-reward", wait_until="domcontentloaded")
+        page.wait_for_function("document.querySelector('.offline-test')?.dataset.ready === 'true'")
+        page.locator("[data-offline-value]").fill("correct")
+        with page.expect_response(lambda response: response.url.endswith("/offline-reward/progress")) as saved:
+            page.locator("[data-offline-value]").dispatch_event("change")
+        assert saved.value.status == 202, saved.value.status
+        assert saved.value.headers["x-puzzary-offline"] == "queued"
+        with SessionLocal() as db:
+            assert db.query(EarnedReward).count() == 0
+
+        server = start_server()
+        for _ in range(120):
+            try:
+                if desktop.request.get(BASE + "/health").ok:
+                    break
+            except Exception:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("Offline QA server did not restart")
+        desktop.set_offline(False)
+        page.goto(BASE + "/offline")
+        page.get_by_role("dialog", name="Completion rewards").get_by_text("Offline solve accepted").wait_for()
+        page.get_by_role("dialog", name="Completion rewards").get_by_role("button", name="Close", exact=True).click()
+        page.reload()
+        assert not page.get_by_role("dialog", name="Completion rewards").is_visible()
+        with SessionLocal() as db:
+            assert db.query(EarnedReward).count() == 1
 
         mobile = browser.new_context(service_workers="allow", viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         mobile.add_cookies([{"name": "session", "value": session_cookie(user_id), "url": BASE}])
