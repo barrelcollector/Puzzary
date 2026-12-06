@@ -6,6 +6,7 @@ from copy import deepcopy
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 
+from app.group_teams import progress_state
 from app.models import GroupAction
 
 HISTORY_LIMIT = 100
@@ -128,9 +129,9 @@ def restore_owners(state, action):
             owners[key] = deepcopy(owner)
 
 
-def completion_change(plugin, before, after, participants, solution):
+def completion_change(plugin, before, after, context, solution):
     def complete(state):
-        found, total = plugin.progress_counter({**state, "_participants": participants}, solution)
+        found, total = plugin.progress_counter(progress_state(state, context), solution)
         return total > 0 and found >= total
 
     was_complete, is_complete = complete(before), complete(after)
@@ -151,6 +152,8 @@ def public_target(action):
 def activity_label(action):
     label = LABELS.get(action.kind, "Played the puzzle")
     if action.kind == "moderation":
+        if action.target == "teams":
+            return "Updated teams"
         if action.target == "session":
             return "Updated session settings"
         return "Moderated participants"

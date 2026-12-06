@@ -671,6 +671,29 @@ class PuzzleSeriesEntry(Base):
     puzzle: Mapped[Puzzle] = relationship(back_populates="series_entries")
 
 
+class CompletionReward(Base):
+    __tablename__ = "completion_rewards"
+    scope: Mapped[str] = mapped_column(String(16), primary_key=True)
+    scope_id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    alt_text: Mapped[str] = mapped_column(String(250), default="")
+
+
+class EarnedReward(Base):
+    __tablename__ = "earned_rewards"
+    __table_args__ = (
+        UniqueConstraint("user_id", "scope", "scope_id", name="uq_earned_reward_user_scope"),
+        Index("ix_earned_rewards_user_revealed", "user_id", "revealed_at"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    scope: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[str] = mapped_column(String(26))
+    earned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PuzzleGuestLink(Base):
     __tablename__ = "puzzle_guest_links"
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
@@ -727,6 +750,7 @@ class GroupSolve(Base):
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     cell_versions: Mapped[dict] = mapped_column(JSON, default=dict)
     puzzle_states: Mapped[dict] = mapped_column(JSON, default=dict)
+    teams: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     puzzle_state_revisions: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     puzzle_started_revision: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

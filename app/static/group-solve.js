@@ -383,6 +383,109 @@
   for (const filter of [historyPlayer, historyKind]) {
     filter?.addEventListener('change', () => showHistory(snapshot?.history || [], true));
   }
+  const teamsPanel = panel.querySelector('#group-teams');
+  const teamManager = panel.querySelector('#group-team-manager');
+  const teamEditors = panel.querySelector('#group-team-editors');
+  const assignTeam = panel.querySelector('#group-team-assign');
+  let teamEditorKey = '', teamRosterKey = '';
+
+  function teamLabel(node, team) {
+    node.replaceChildren();
+    if (team?.color) {
+      const swatch = document.createElement('span');
+      swatch.className = 'group-team-swatch';
+      swatch.style.backgroundColor = team.color;
+      swatch.setAttribute('aria-hidden', 'true');
+      node.append(swatch);
+    }
+    node.append(document.createTextNode(team?.name || 'Unassigned'));
+  }
+  function teamField(form, name, label, value, attributes) {
+    const wrapper = document.createElement('label');
+    const input = document.createElement('input');
+    input.name = name;
+    for (const [key, setting] of Object.entries(attributes)) input.setAttribute(key, setting);
+    input.value = value ?? '';
+    wrapper.append(label, input);
+    form.append(wrapper);
+  }
+  function teamButton(form, label, action) {
+    const button = document.createElement('button');
+    button.type = 'submit';
+    button.textContent = label;
+    button.value = action;
+    form.append(button);
+  }
+  function replaceTeamOptions(select, options) {
+    const previous = select.value;
+    select.replaceChildren(...options.map(([id, label]) => new Option(label, id)));
+    if (options.some(([id]) => id === previous)) select.value = previous;
+  }
+  function showTeams(data, roster, teams) {
+    teamsPanel.hidden = !teams.length && !data.can_moderate;
+    teamManager.hidden = !data.can_moderate || data.closed;
+    const editorKey = JSON.stringify(teams.map(({id, name, capacity, color}) => [id, name, capacity, color]));
+    if (editorKey !== teamEditorKey) {
+      teamEditorKey = editorKey;
+      teamEditors.replaceChildren(...teams.map(team => {
+        const form = document.createElement('form');
+        form.dataset.teamAction = 'update';
+        form.dataset.teamId = team.id;
+        teamField(form, 'name', 'Team name', team.name, {required: '', maxlength: '40'});
+        teamField(form, 'capacity', 'Player capacity', team.capacity, {type:'number', min:'1', max:'50', placeholder:'Any'});
+        teamField(form, 'color', 'Team color', team.color, {pattern:'#[a-fA-F0-9]{6}', placeholder:'#336699'});
+        teamButton(form, 'Save team', 'update');
+        teamButton(form, 'Remove team', 'remove');
+        form.lastElementChild.formNoValidate = true;
+        form.lastElementChild.setAttribute('aria-label', 'Remove ' + team.name);
+        return form;
+      }));
+    }
+    const players = roster.filter(member => member.status === 'active' && member.role === 'player');
+    const rosterKey = JSON.stringify([teams, players.map(m => [m.user_id, m.name, m.team_id])]);
+    if (teamRosterKey === rosterKey) return;
+    teamRosterKey = rosterKey;
+    const summary = panel.querySelector('#group-team-summary');
+    summary.replaceChildren(...teams.map(team => {
+      const row = document.createElement('li');
+      teamLabel(row, team);
+      const count = team.participant_ids.length;
+      row.append(team.capacity === null ? ' · ' + count + ' players' : ' · ' + count + ' / ' + team.capacity + ' players');
+      return row;
+    }));
+    replaceTeamOptions(assignTeam.elements.participant_id, players.map(m => [String(m.user_id), m.name]));
+    replaceTeamOptions(assignTeam.elements.team_id, [['','Unassigned'], ...teams.map(t => [t.id,t.name])]);
+    assignTeam.hidden = !players.length || !teams.length;
+    panel.querySelector('#group-team-balance').hidden = teams.length < 2 || !players.length;
+  }
+  teamsPanel?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.target;
+    const action = event.submitter?.value || form.dataset.teamAction;
+    const body = {action};
+    if (action === 'update' || action === 'remove') body.team_id = form.dataset.teamId;
+    if (action === 'create' || action === 'update') {
+      body.name = form.elements.name.value;
+      body.capacity = form.elements.capacity.value ? Number(form.elements.capacity.value) : null;
+      body.color = form.elements.color.value || null;
+    }
+    if (action === 'assign') {
+      body.participant_id = Number(form.elements.participant_id.value);
+      body.team_id = form.elements.team_id.value || null;
+    }
+    mutation++;
+    const status = panel.querySelector('#group-team-message');
+    if (event.submitter) event.submitter.disabled = true;
+    try {
+      show(await api('/api/groups/' + id + '/teams', body), adapter ? diff(adapter.read(),baseline) : {});
+      if (action === 'create') form.reset();
+      setText(status, 'Teams updated.');
+    } catch (error) {
+      setText(status, error.message);
+    } finally {
+      if (event.submitter) event.submitter.disabled = false;
+    }
+  });
   function show(data, preserve = {}) {
     if (followPuzzle(data)) return;
     if (snapshot && data.revision < snapshot.revision) return;
@@ -452,6 +555,9 @@
     setText(panel.querySelector('#group-password-status'),data.password_protected ? 'Session password protection is enabled.' : 'Session password protection is disabled.');
     const list = panel.querySelector('#group-members');
     const visible = data.members.filter(m => ['active','pending'].includes(m.status));
+    const teams = data.teams || [];
+    const teamsById = new Map(teams.map(team => [team.id, team]));
+    showTeams(data, visible, teams);
     for (const [userId,item] of memberNodes) {
       if (!visible.some(m => m.user_id === userId)) { item.remove(); memberNodes.delete(userId); }
     }
@@ -460,11 +566,20 @@
       if (!item) {
         item = document.createElement('span'); item.className = 'group-member';
         item.dataset.player = member.user_id;
-        item.append(document.createElement('span'),document.createElement('span'));
+        const team = document.createElement('span'); team.className = 'group-team-name';
+        item.append(document.createElement('span'),team,document.createElement('span'));
         memberNodes.set(member.user_id,item); list.append(item);
       }
       const identity = member.user_id === data.host_id ? 'host' : member.role === 'spectator' ? 'spectator' : member.guest ? 'guest' : 'player';
       setText(item.firstElementChild,`${member.name} (${identity}) - ${member.status === 'pending' ? 'awaiting approval' : member.online ? 'online' : 'away'}`);
+      const team = teamsById.get(member.team_id);
+      const label = item.children[1];
+      label.hidden = !teams.length || member.role === 'spectator' || member.status !== 'active';
+      const teamKey = JSON.stringify([team?.id, team?.name, team?.color]);
+      if (label.dataset.teamKey !== teamKey) {
+        label.dataset.teamKey = teamKey;
+        teamLabel(label, team);
+      }
       item.classList.toggle('current-turn',adapter?.activePlayer?.(data) === member.user_id);
       const canTransfer = data.can_transfer_host && data.host_transfer_candidates.includes(member.user_id)
         && member.user_id !== data.host_id && member.status === 'active' && member.online;

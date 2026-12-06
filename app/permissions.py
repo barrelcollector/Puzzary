@@ -214,6 +214,12 @@ def authorize_request(request, db, user, administrative=False):
         require(user,ROUTE_PERMISSIONS[name]); return
     if path.startswith('/account/') or path in ['/account','/login','/logout','/password/setup']:
         return
+    if path.startswith('/admin/rewards/'):
+        if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
+            raise HTTPException(403, 'Puzzle metadata permission required')
+        return
+    if path in ['/rewards', '/api/rewards', '/web/rewards/reveal']:
+        require(user, 'library.view'); return
     if path == '/collections' or path.startswith('/collections/'):
         require(user, 'library.view'); return
     if path == '/offline':
@@ -268,7 +274,7 @@ def authorize_request(request, db, user, administrative=False):
         require(user,'content.manage' if path.startswith('/admin/') or method!='GET' else 'content.view'); return
     if path.startswith('/api/groups') or path.endswith('/groups') or name=='presence_socket':
         permission = 'groups.host' if name=='create_group' else 'groups.invite' if name=='group_invitation' else 'groups.join'
-        if name in ['manage_member','transfer_host','close_group','group_settings','group_puzzles','move_group']:
+        if name in ['manage_member','transfer_host','close_group','group_settings','group_puzzles','move_group','manage_group_teams']:
             permission = 'groups.moderate'
             from app.groups import group_for
             group = group_for(db,request.path_params['group_id'])

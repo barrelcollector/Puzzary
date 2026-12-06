@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}My rewards · {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <a class="ghost-link" href="/account">Account</a>
+  <h1>My rewards</h1>
+  {% if not rewards %}<p class="muted">You haven’t earned any available completion rewards yet.</p>{% endif %}
+</section>
+{% for reward in rewards %}
+  <article class="panel reward-card">
+    <p class="muted">{{ reward.scope | capitalize }} completed</p>
+    <h2>{{ reward.title }}</h2>
+    {% if reward.message %}<p>{{ reward.message }}</p>{% endif %}
+    {% if reward.image_url %}<img src="{{ reward.image_url }}" alt="{{ reward.alt_text }}" loading="lazy">{% endif %}
+  </article>
+{% endfor %}
+{% endblock %}

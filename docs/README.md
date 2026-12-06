@@ -34,6 +34,7 @@ features, automation, and extension development.
 - [Browser notifications](browser-notifications.md)
 - [Private RSS and Atom feeds](rss-atom-feeds.md)
 - [Puzzle collections](puzzle-collections.md)
+- [Completion rewards](completion-rewards.md)
 - [Public sharing previews](social-sharing.md)
 - [Word-bank import and export](word-bank-imports.md)
 

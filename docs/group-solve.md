@@ -53,6 +53,22 @@ The shipped Takuzu and Jigsaw modules are covered by the spectator regression.
 Jigsaw shows other players' committed placements. Piece motion during a drag
 requires support from the Jigsaw module.
 
+## Cooperative teams
+
+After starting Group Solve, open **Teams** to create teams before playing or
+organize them during play. Hosts and authorized moderators can name, color,
+resize, or remove teams and assign active players. All teams share the same
+board, progress, and completion. Removing a team leaves its players unassigned.
+
+**Redistribute all players** fills the smallest available team first. Team
+capacities are respected and excess players stay unassigned. Late joins also
+start unassigned. Reconnecting to the same membership keeps its assignment.
+Leaving, being removed, or switching to spectator releases the slot. A host
+transfer keeps the teams and passes team controls to the new host.
+
+Approved participants see team names and membership in the session roster.
+The public lobby shows the number of teams without listing their members.
+
 ## Activity history and corrections
 
 Expand **Activity history** to see recent moves with the player, local time, and

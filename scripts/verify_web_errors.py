@@ -121,7 +121,8 @@ try:
         expect(page.get_by_label("Release channel")).to_have_value("stable")
         page.get_by_label("Release channel").select_option("prerelease")
         with page.expect_response(lambda response: response.url.endswith(update_page) and response.request.method == "POST") as saved:
-            page.get_by_role("button", name="Save update preferences").click()
+            with page.expect_event("framenavigated", predicate=lambda frame: frame == page.main_frame and frame.url.endswith(update_page)):
+                page.get_by_role("button", name="Save update preferences").click()
         assert saved.value.ok
         page.goto(update_page)
         expect(page.get_by_label("Release channel")).to_have_value("prerelease")
@@ -131,7 +132,8 @@ try:
         assert website.post(install_path, data={"target": test_release}, headers=player_headers).status == 403
         assert api.post(install_path, data={"target": "v999.0.0-beta.2"}).status == 409
         with page.expect_response(lambda response: response.url.endswith(update_page) and response.request.method == "POST") as queued:
-            page.get_by_role("button", name=f"Install update {test_release}").click()
+            with page.expect_event("framenavigated", predicate=lambda frame: frame == page.main_frame and frame.url.endswith(update_page)):
+                page.get_by_role("button", name=f"Install update {test_release}").click()
         assert queued.value.ok
         page.goto(update_page)
         expect(page.get_by_role("status")).to_contain_text("The update is queued")

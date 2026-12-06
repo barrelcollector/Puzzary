@@ -4,7 +4,7 @@
 <section class="panel">
   <div class="action-row">
     <a class="ghost-link" href="/collections?scope=managed">Managed collections</a>
-    {% if item %}<a class="ghost-link" href="{{ item.url }}">View collection</a>{% endif %}
+    {% if item %}<a class="ghost-link" href="{{ item.url }}">View collection</a> <a class="ghost-link" href="/admin/rewards/collection/{{ item.id }}">Completion reward</a>{% endif %}
   </div>
   <h1>{{ "Edit collection" if item else "New collection" }}</h1>
   <form method="post" action="{{ item.url ~ '/edit' if item else '/collections' }}" data-web-form>
