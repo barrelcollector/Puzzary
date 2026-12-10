@@ -19,7 +19,7 @@
   {% if print_pdf_css %}
     <style>{{ print_pdf_css | safe }}</style>
   {% else %}
-  <link rel="stylesheet" href="/static/styles.css?v=62">
+  <link rel="stylesheet" href="/static/styles.css?v=63">
   {% endif %}
   {% if current_user and not current_user.is_guest and not print_pdf_css %}<link rel="stylesheet" href="/static/completion-rewards.css?v=1">{% endif %}
 </head>

@@ -3436,6 +3436,43 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
   .admin-layout-new .admin-puzzle > .inline-form > * { grid-column:auto; }
 }
 
+.guest-link-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.guest-link-settings > label,
+.guest-link-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.guest-link-settings > label input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.guest-link-settings-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.guest-link-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guest-link-checkbox input { width: auto; }
+.guest-link-settings-actions button { width: auto; }
+.guest-link-row { flex-wrap: wrap; }
+
 .collection-cover {
   display: block;
   max-width: min(100%, 30rem);

@@ -5111,7 +5111,7 @@ def guest_share_context(request: Request, db: Session, token: str, error: str = 
     if account is not None and can_view(account, puzzle, play=True) and puzzle_access_granted(request, puzzle):
         return RedirectResponse(f"/puzzles/{puzzle.id}", status_code=303)
     preview = None
-    if not error and not puzzle_is_unlisted(puzzle) and (not link.max_uses or link.use_count < link.max_uses):
+    if not error and guest_share_preview_available(puzzle) and (not link.max_uses or link.use_count < link.max_uses):
         preview = public_share_preview(request, db, "puzzles", puzzle)
     return templates.TemplateResponse(request, "guest_share_join.html", {
         "request": request, "current_user": account, "link": link,
@@ -10629,7 +10629,12 @@ def puzzle_share_available(puzzle: Puzzle | None) -> bool:
     )
 
 
+def guest_share_preview_available(puzzle: Puzzle) -> bool:
+    return not puzzle_is_unlisted(puzzle) and puzzle_share_available(puzzle)
+
+
 templates.env.globals["puzzle_share_available"] = puzzle_share_available
+templates.env.globals["guest_share_preview_available"] = guest_share_preview_available
 
 
 def series_share_available(series: PuzzleSeries | None) -> bool:

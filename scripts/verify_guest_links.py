@@ -101,6 +101,24 @@ try:
         share_url = created_url(create)
         token = share_url.rsplit("/", 1)[-1]
         assert token not in admin.request.get(base + "/admin/puzzles").text()
+        admin_page = admin.new_page()
+        admin_page.goto(base + "/admin/puzzles?q=guest-link-puzzle")
+        manager = admin_page.locator(".guest-link-manager").first
+        manager.locator("summary").click()
+        preview_setting = manager.get_by_role("link", name="Turn on Public sharing preview above and save.")
+        assert preview_setting.get_attribute("href") == "#sharing-preview-guest-link-puzzle"
+        assert manager.get_by_role("link", name="Link and activity").is_visible()
+        for width in (390, 950, 1280):
+            admin_page.set_viewport_size({"width": width, "height": 900})
+            assert manager.locator("form.guest-link-settings").evaluate("""form => {
+                const fields = [...form.children].map(el => el.getBoundingClientRect());
+                const bounds = form.getBoundingClientRect();
+                const inside = fields.every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+                const overlap = fields.some((a, i) => fields.slice(i + 1).some(b =>
+                    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top));
+                return inside && !overlap;
+            }"""), f"Guest link form is clipped or overlapping at {width}px"
+        admin_page.close()
         with SessionLocal() as db:
             link = db.scalar(select(PuzzleGuestLink).where(PuzzleGuestLink.puzzle_id == "guest-link-puzzle"))
             assert link and link.token_hash and token not in link.token_hash
