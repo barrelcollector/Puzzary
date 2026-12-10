@@ -6,6 +6,7 @@
   <div class="action-row">
     <a class="ghost-link" href="/collections">All collections</a>
     {% if can_manage %}<a class="ghost-link" href="{{ item.url }}/edit">Edit collection</a>{% endif %}
+    {% if item.visibility == 'public' %}<a class="ghost-link" href="{{ item.url }}/share">Public preview link</a>{% endif %}
     <form method="post" action="{{ item.url }}/bookmark" data-web-form>
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="saved" value="{{ 'false' if item.bookmarked else 'true' }}">

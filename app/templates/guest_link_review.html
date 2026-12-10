@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Guest share link · {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="action-row">
+    <a class="ghost-link" href="/admin/puzzles">Admin puzzles</a>
+    {% if review.guest %}<a class="ghost-link" href="{{ review_url }}">All guests on this link</a>{% endif %}
+  </div>
+  <h1>{{ review.link_label }}</h1>
+  <p>{{ review.puzzle_title }} · {{ review.use_count }} guest joins</p>
+  {% if review.url %}
+    <div>
+      <label>Share URL <input type="url" value="{{ review.url }}" readonly data-guest-link-url></label>
+      <button type="button" class="ghost-button" onclick="const field = this.parentElement.querySelector('[data-guest-link-url]'); field.select(); navigator.clipboard?.writeText(field.value).then(() => { this.textContent = 'Copied'; }).catch(() => {});">Copy link</button>
+    </div>
+  {% elif review.active %}
+    <p class="muted">The original URL is unavailable. Create a new link if you need a copy now.</p>
+  {% else %}
+    <p class="muted">This link is no longer active. Its guest history remains available.</p>
+  {% endif %}
+</section>
+{% if review.guest %}
+<section class="panel">
+  <h2>{{ review.guest.name }}</h2>
+  <p>Last active {{ local_datetime_label(review.guest.last_seen_at) }}</p>
+  {% if review.guest.progress %}
+    <details><summary>Saved progress{% if review.guest.revision %} · Revision {{ review.guest.revision }}{% endif %}</summary>
+      <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ review.guest.progress | tojson(indent=2) }}</pre>
+    </details>
+  {% endif %}
+  <h3>Solves and attempts</h3>
+  {% for event in review.events %}
+    <details>
+      <summary>{{ 'Solve' if event.kind == 'solve' else 'Attempt' }} · {{ local_datetime_label(event.created_at) }}{% if event.revision %} · Revision {{ event.revision }}{% endif %}</summary>
+      {% if event.details.is_correct is defined %}<p>{{ 'Correct' if event.details.is_correct else 'Not complete' }}</p>{% endif %}
+      {% if event.details.answer is defined %}<p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ event.details.answer }}</p>{% endif %}
+      {% if event.details.target is defined %}<p>Checked {{ event.details.target }}</p>{% endif %}
+      {% if event.details.expected_count is defined %}<p>{{ event.details.get('found_count', event.details.get('matched_count', 0)) }} / {{ event.details.expected_count }} matched</p>{% endif %}
+      {% if event.details.progress is defined %}<pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ event.details.progress | tojson(indent=2) }}</pre>{% endif %}
+    </details>
+  {% else %}<p>No recorded solves or attempts.</p>{% endfor %}
+</section>
+{% elif review.can_review_activity %}
+<section class="panel">
+  <h2>Guest activity</h2>
+  <ul>
+  {% for guest in review.guests %}
+    <li><a href="{{ review_url }}?guest_id={{ guest.id }}">{{ guest.name }}</a> · {{ local_datetime_label(guest.last_seen_at) }}</li>
+  {% else %}<li>No guests have used this link.</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if page > 1 or review.more %}
+<nav class="action-row" aria-label="History pages">
+  {% if page > 1 %}<a href="{{ review_url }}?page={{ page - 1 }}{% if guest_id %}&amp;guest_id={{ guest_id }}{% endif %}">Previous</a>{% endif %}
+  {% if review.more %}<a href="{{ review_url }}?page={{ page + 1 }}{% if guest_id %}&amp;guest_id={{ guest_id }}{% endif %}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

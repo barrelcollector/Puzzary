@@ -307,6 +307,10 @@ def authorize_request(request, db, user, administrative=False):
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return
+    if name == 'admin_guest_link_review':
+        if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
+            raise HTTPException(403, 'Puzzle metadata permission required')
+        return
     if name == 'admin_puzzle_options':
         permissions = ('issues.edit.own', 'issues.edit.any') if request.query_params.get('purpose') == 'publishing' else (
             'puzzles.metadata.own', 'puzzles.metadata.any',

@@ -699,6 +699,7 @@ class PuzzleGuestLink(Base):
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_encrypted: Mapped[str | None] = mapped_column(Text, deferred=True)
     label: Mapped[str] = mapped_column(String(120), default="")
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
@@ -727,6 +728,18 @@ class PuzzleGuestSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     link: Mapped[PuzzleGuestLink] = relationship(back_populates="sessions")
+    activity: Mapped[list[PuzzleGuestActivity]] = relationship(cascade="all, delete-orphan")
+
+
+class PuzzleGuestActivity(Base):
+    __tablename__ = "puzzle_guest_activity"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("puzzle_guest_sessions.id", ondelete="CASCADE"), index=True)
+    revision_number: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class GroupSolve(Base):

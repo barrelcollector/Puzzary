@@ -30,13 +30,15 @@ from app.puzzles import get_puzzle_type
 Base.metadata.drop_all(engine)
 Base.metadata.create_all(engine)
 tables = set(inspect(engine).get_table_names())
-assert {"puzzle_guest_links", "puzzle_guest_sessions"} <= tables
+assert {"puzzle_guest_links", "puzzle_guest_sessions", "puzzle_guest_activity"} <= tables
 with SessionLocal() as db:
     admin = User(display_name="Guest Link Admin", is_admin=True, is_active=True, session_version=1,
                  password_hash=hash_password("Account-test-123"))
-    db.add(admin)
+    player = User(display_name="Unprivileged Player", is_active=True, session_version=1)
+    db.add_all([admin, player])
     db.flush()
     admin_id = admin.id
+    player_id = player.id
     generated = get_puzzle_type("takuzu").manual_builder({
         "solution_grid": [[0, 0, 1, 1], [0, 1, 0, 1], [1, 0, 1, 0], [1, 1, 0, 0]],
         "given_count": 0, "seed": "guest-link-qa",
@@ -81,6 +83,8 @@ try:
         guest = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         second = browser.new_context()
         admin.add_cookies([{"name": "session", "value": session_cookie(admin_id), "url": base}])
+        player = browser.new_context()
+        player.add_cookies([{"name": "session", "value": session_cookie(player_id), "url": base}])
         for _ in range(100):
             try:
                 if guest.request.get(base + "/health").ok:
@@ -103,6 +107,16 @@ try:
             assert link.max_uses == 2 and link.max_concurrent_guests == 2 and link.allow_group_solve
             assert db.scalar(select(PermissionAudit).where(PermissionAudit.subject_id == link.id, PermissionAudit.action == "guest_link.created"))
             link_id = link.id
+            assert link.token_encrypted and token not in link.token_encrypted
+        link_path = f"/admin/puzzles/guest-link-puzzle/guest-links/{link_id}"
+        details = admin.request.get(base + link_path)
+        assert details.ok and "no-store" in details.headers["cache-control"] and token in details.text()
+        assert player.request.get(base + "/api" + link_path).status == 403
+        assert second.request.get(base + "/api" + link_path).status == 401
+        with SessionLocal() as db:
+            db.get(PuzzleGuestLink, link_id).token_encrypted = None
+            db.commit()
+        assert admin.request.get(base + "/api" + link_path).json()["url"] is None
 
         join = guest.new_page()
         response = join.goto(share_url)
@@ -119,8 +133,9 @@ try:
         join.locator("button[type=submit]").click()
         join.wait_for_url("**/puzzles/guest-link-puzzle")
         assert "Private Guest Quasar" in join.locator("body").inner_text()
-        assert "Weekend Guest (guest)" in join.locator("body").inner_text()
+        assert join.locator(".user-pill").text_content().strip() == "Weekend Guest (guest)"
         assert join.locator("form[action$='/photos']").count() == 0
+        assert admin.request.get(base + "/api" + link_path).json()["url"] == share_url
 
         saved = guest.request.post(base + "/api/puzzles/guest-link-puzzle/progress", data={"answers": {"0,0": "1"}})
         assert saved.ok, saved.text()
@@ -133,6 +148,7 @@ try:
             session = db.scalar(select(PuzzleGuestSession).where(PuzzleGuestSession.link_id == link_id))
             assert session and session.progress_payload["answers"]["0,0"] == "1"
             assert session.display_name == "Weekend Guest"
+            guest_id = session.id
             db.add(GroupSolve(
                 id="guest-link-group", code="GUESTLINK", puzzle_id="guest-link-puzzle",
                 host_id=admin_id, participant_limit=4, allow_guests=True,
@@ -147,6 +163,26 @@ try:
             group_guest = db.scalar(select(GroupMember).where(
                 GroupMember.group_id == "guest-link-group", GroupMember.user_id.is_(None)))
             assert group_guest and group_guest.guest_name == "Weekend Guest" and group_guest.status == "active"
+
+        puzzle_api = base + "/api/puzzles/guest-link-puzzle"
+        wrong = guest.request.post(puzzle_api + "/attempts", data={"answer": "Not a solve"})
+        assert wrong.ok and not wrong.json()["is_correct"], wrong.text()
+        complete = ["0011", "0101", "1010", "1100"]
+        solved = guest.request.post(puzzle_api + "/progress", data={
+            "answers": {f"{r},{c}": digit for r, row in enumerate(complete) for c, digit in enumerate(row)},
+        })
+        assert solved.ok and solved.json()["found_count"] == 16, solved.text()
+        assert guest.request.post(puzzle_api + "/reset").ok
+        activity_url = base + "/api" + link_path + f"?guest_id={guest_id}"
+        history = admin.request.get(activity_url)
+        assert history.ok and [event["kind"] for event in history.json()["events"]] == ["solve", "attempt"], history.text()
+        assert history.json()["events"][0]["details"]["progress"]["answers"]["0,0"] == "0"
+        assert history.json()["events"][1]["details"]["answer"] == "Not a solve"
+        page = admin.new_page()
+        page.goto(base + link_path)
+        page.get_by_role("link", name="Weekend Guest").click()
+        page.locator("summary").filter(has_text="Attempt").click()
+        assert page.get_by_text("Not a solve").is_visible()
 
         second_join = second.request.post(share_url, form={
             "display_name": "Second Guest", "puzzle_password": "Puzzle-Guest-123",
@@ -192,13 +228,15 @@ try:
         assert revoked.status == 303
         assert guest.request.get(base + "/api/puzzles/guest-link-puzzle/progress").status == 401
         assert guest.request.get(share_url).status == 410
+        revoked_history = admin.request.get(activity_url).json()
+        assert revoked_history["url"] is None and len(revoked_history["events"]) == 2
         with SessionLocal() as db:
             link = db.get(PuzzleGuestLink, link_id)
             assert link.revoked_at is not None
             assert db.scalar(select(PermissionAudit).where(PermissionAudit.subject_id == link.id, PermissionAudit.action == "guest_link.revoked"))
 
         browser.close()
-        print("Guest-link one-time creation/copy, hashed storage, password composition, persistent play-only progress, use/concurrency limits, expiry, revocation and auditing passed.")
+        print("Guest-link recovery, protected guest activity, progress snapshots, use/concurrency limits, expiry, revocation and auditing passed.")
 finally:
     server.terminate()
     server.wait(timeout=15)

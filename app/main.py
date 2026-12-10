@@ -32,7 +32,8 @@ from types import SimpleNamespace
 import qrcode
 from qrcode.image.pure import PyPNGImage
 from qrcode.image.svg import SvgPathImage
-from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -76,8 +77,10 @@ from app.models import (
     PuzzleActivityEvent,
     PuzzleAttempt,
     PuzzleCategory,
+    PuzzleCollection,
     PuzzleDictionary,
     PuzzleHint,
+    PuzzleGuestActivity,
     PuzzleGuestLink,
     PuzzleGuestSession,
     PuzzleSeries,
@@ -5107,10 +5110,13 @@ def guest_share_context(request: Request, db: Session, token: str, error: str = 
     account = current_user(request, db)
     if account is not None and can_view(account, puzzle, play=True) and puzzle_access_granted(request, puzzle):
         return RedirectResponse(f"/puzzles/{puzzle.id}", status_code=303)
+    preview = None
+    if not error and not puzzle_is_unlisted(puzzle) and (not link.max_uses or link.use_count < link.max_uses):
+        preview = public_share_preview(request, db, "puzzles", puzzle)
     return templates.TemplateResponse(request, "guest_share_join.html", {
         "request": request, "current_user": account, "link": link,
-        "puzzle": puzzle, "token": token, "error": error,
-    })
+        "puzzle": puzzle, "token": token, "error": error, "social_preview": preview,
+    }, headers=PREVIEW_HEADERS)
 
 
 @app.get("/share/{token}", response_class=HTMLResponse)
@@ -5171,6 +5177,8 @@ def activate_guest_share(
     db.add(guest_session)
     link.use_count += 1
     link.last_used_at = utcnow()
+    if not link.token_encrypted:
+        link.token_encrypted = encrypt_secret(token, SESSION_SECRET)
     db.commit()
     sessions = dict(request.session.get("puzzle_guest_links", {}))
     if len(sessions) >= 20 and puzzle.id not in sessions:
@@ -6637,6 +6645,11 @@ def new_collection_page(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/collections/{collection_id}", response_class=HTMLResponse)
 def collection_page(collection_id: str, request: Request, db: Session = Depends(get_db)):
+    if not request.query_params and current_user(request, db) is None:
+        item = db.get(PuzzleCollection, collection_id)
+        preview = public_share_preview(request, db, "collections", item)
+        if preview is not None:
+            return render_public_share(request, collection_id, preview, kind="collections")
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
@@ -9577,6 +9590,7 @@ def admin_create_guest_link(
     token = secrets.token_urlsafe(32)
     link = PuzzleGuestLink(
         id=uuid.uuid4().hex[:24], puzzle_id=puzzle.id, token_hash=hash_secret(token),
+        token_encrypted=encrypt_secret(token, SESSION_SECRET),
         label=label.strip()[:120], created_by_id=user.id, expires_at=expiry,
         max_uses=max_uses, max_concurrent_guests=max_concurrent_guests,
         allow_group_solve=allow_group_solve,
@@ -9590,9 +9604,9 @@ def admin_create_guest_link(
     db.commit()
     context = admin_context(request, db, user, "puzzles")
     context["new_guest_link"] = {
-        "id": link.id, "url": f"{app_base_url(db)}/share/{token}", "label": link.label or puzzle.title,
+        "id": link.id, "url": guest_share_url(request, db, token), "label": link.label or puzzle.title,
     }
-    return templates.TemplateResponse(request, "admin.html", context, status_code=201)
+    return templates.TemplateResponse(request, "admin.html", context, status_code=201, headers=PREVIEW_HEADERS)
 
 
 @app.post("/admin/puzzles/{puzzle_id}/guest-links/{link_id}/revoke")
@@ -9610,6 +9624,88 @@ def admin_revoke_guest_link(puzzle_id: str, link_id: str, request: Request, db: 
         audit(db, user, "puzzle_guest_link", link.id, "guest_link.revoked", {"revoked": False}, {"revoked": True})
         db.commit()
     return RedirectResponse("/admin/puzzles", status_code=303)
+
+
+def guest_share_url(request, db, token):
+    root = request.scope.get("root_path", "").rstrip("/")
+    return f"{app_base_url(db)}{root}/share/{token}"
+
+
+def guest_link_review(request, db, user, puzzle_id, link_id, guest_id, page):
+    puzzle = db.get(Puzzle, puzzle_id)
+    link = db.get(PuzzleGuestLink, link_id)
+    if puzzle is None or link is None or link.puzzle_id != puzzle.id:
+        raise HTTPException(404, "Guest link not found", headers=PREVIEW_HEADERS)
+    require_owned(user, "puzzles", "metadata", puzzle.created_by_id)
+    url = None
+    active = guest_link_is_valid(link, puzzle)
+    if active and link.token_encrypted:
+        try:
+            token = decrypt_secret(link.token_encrypted, SESSION_SECRET)
+        except OIDCError:
+            token = ""
+        if token and secrets.compare_digest(hash_secret(token), link.token_hash):
+            url = guest_share_url(request, db, token)
+    data = {
+        "puzzle_title": puzzle.title, "link_label": link.label or "Guest link",
+        "url": url, "active": active, "use_count": link.use_count,
+        "can_review_activity": user.can("activity.view"),
+        "guests": [], "guest": None, "events": [], "more": False,
+    }
+    if not data["can_review_activity"]:
+        if guest_id is not None:
+            raise HTTPException(403, "Activity review permission required", headers=PREVIEW_HEADERS)
+        return data
+
+    def session_summary(guest, *, include_progress=False):
+        summary = {"id": guest.id, "name": guest.display_name, "last_seen_at": guest.last_seen_at}
+        if include_progress:
+            summary.update(progress=guest.progress_payload, revision=guest.revision_number)
+        return summary
+
+    if guest_id is None:
+        guests = db.scalars(select(PuzzleGuestSession).where(PuzzleGuestSession.link_id == link.id)
+                            .options(defer(PuzzleGuestSession.progress_payload))
+                            .order_by(PuzzleGuestSession.id.desc()).offset((page - 1) * 25).limit(26)).all()
+        data["guests"] = [session_summary(guest) for guest in guests[:25]]
+        data["more"] = len(guests) > 25
+    else:
+        guest = db.get(PuzzleGuestSession, guest_id)
+        if guest is None or guest.link_id != link.id:
+            raise HTTPException(404, "Guest session not found", headers=PREVIEW_HEADERS)
+        events = db.scalars(select(PuzzleGuestActivity).where(PuzzleGuestActivity.session_id == guest.id)
+                            .order_by(PuzzleGuestActivity.id.desc()).offset((page - 1) * 25).limit(26)).all()
+        data["guest"] = session_summary(guest, include_progress=True)
+        data["events"] = [
+            {"kind": event.kind, "revision": event.revision_number, "details": event.details, "created_at": event.created_at}
+            for event in events[:25]
+        ]
+        data["more"] = len(events) > 25
+    return data
+
+
+@app.get("/admin/puzzles/{puzzle_id}/guest-links/{link_id}")
+@app.get("/api/admin/puzzles/{puzzle_id}/guest-links/{link_id}")
+def admin_guest_link_review(puzzle_id: str, link_id: str, request: Request,
+                            guest_id: int | None = None, page: int = Query(1, ge=1, le=100000),
+                            db: Session = Depends(get_db)):
+    is_api = request.scope["route"].path.startswith("/api/")
+    if is_api:
+        user = api_user_from_token(request, db) or current_user(request, db)
+        if user is None:
+            raise HTTPException(401, "API token required", headers=PREVIEW_HEADERS)
+        authorize_request(request, db, user, administrative=True)
+    else:
+        user = require_admin_user(request, db)
+        if isinstance(user, RedirectResponse):
+            return user
+    data = guest_link_review(request, db, user, puzzle_id, link_id, guest_id, page)
+    if is_api:
+        return JSONResponse(jsonable_encoder(data), headers=PREVIEW_HEADERS)
+    return templates.TemplateResponse(request, "guest_link_review.html", {
+        "current_user": user, "review": data, "page": page, "guest_id": guest_id,
+        "review_url": str(request.url.path),
+    }, headers=PREVIEW_HEADERS)
 
 
 async def puzzle_metadata_form(request: Request):
@@ -10533,6 +10629,9 @@ def puzzle_share_available(puzzle: Puzzle | None) -> bool:
     )
 
 
+templates.env.globals["puzzle_share_available"] = puzzle_share_available
+
+
 def series_share_available(series: PuzzleSeries | None) -> bool:
     return series is not None and series.public_share_preview and series.archived_at is None
 
@@ -10551,23 +10650,30 @@ def public_share_preview(request: Request, db: Session, kind: str, item) -> Soci
                 artwork = diagram({"kind": item.puzzle_type, "label": label})
             else:
                 artwork = diagram(puzzle_preview(item, {}))
-    else:
+    elif kind == "series":
         if not series_share_available(item):
             return None
         description = item.description.strip()[:300] or "A puzzle series on Puzzary."
         artwork = None
+    else:
+        if item is None or item.visibility != "public":
+            return None
+        description = item.description.strip()[:300] or "A puzzle collection on Puzzary."
+        artwork = puzzle_artwork(lambda _payload: item.cover_image, {})
     url = app_base_url(db) + share_preview_path(request, kind, item.id)
     return SocialPreview(item.title, description, url, artwork)
 
 
 @app.get("/puzzles/{item_id}/share", response_class=HTMLResponse)
 @app.get("/series/{item_id}/share", response_class=HTMLResponse)
+@app.get("/collections/{item_id}/share", response_class=HTMLResponse)
 def public_share_page(item_id: str, request: Request, db: Session = Depends(get_db)):
     return share_response(item_id, request, db)
 
 
 @app.get("/puzzles/{item_id}/share/card.png", response_class=Response, responses={200: {"content": {"image/png": {}}}})
 @app.get("/series/{item_id}/share/card.png", response_class=Response, responses={200: {"content": {"image/png": {}}}})
+@app.get("/collections/{item_id}/share/card.png", response_class=Response, responses={200: {"content": {"image/png": {}}}})
 def public_share_card(item_id: str, request: Request, db: Session = Depends(get_db)):
     return share_response(item_id, request, db, card=True)
 
@@ -10595,20 +10701,22 @@ def api_set_public_share_preview(
 
 
 def share_response(item_id: str, request: Request, db: Session, *, card: bool = False):
-    is_series = request.scope["route"].path.startswith("/series/")
-    item = db.get(PuzzleSeries, item_id) if is_series else db.get(Puzzle, item_id, options=[
-        library_metadata(db), defer(Puzzle.play_payload), defer(Puzzle.print_payload), defer(Puzzle.solution_payload),
-    ])
-    kind = "series" if is_series else "puzzles"
+    kind = request.scope["route"].path.split("/")[1]
+    if kind == "puzzles":
+        item = db.get(Puzzle, item_id, options=[
+            library_metadata(db), defer(Puzzle.play_payload), defer(Puzzle.print_payload), defer(Puzzle.solution_payload),
+        ])
+    else:
+        item = db.get(PuzzleSeries if kind == "series" else PuzzleCollection, item_id)
     preview = public_share_preview(request, db, kind, item)
     if card:
         if preview is None:
             raise HTTPException(404, "Preview unavailable", headers=PREVIEW_HEADERS)
         return Response(render_card(preview), media_type="image/png", headers=PREVIEW_HEADERS)
-    return render_public_share(request, item_id, preview, item if is_series else None)
+    return render_public_share(request, item_id, preview, kind=kind, series=item if kind == "series" else None)
 
 
-def render_public_share(request: Request, item_id: str, preview: SocialPreview | None, series=None):
+def render_public_share(request: Request, item_id: str, preview: SocialPreview | None, *, kind="puzzles", series=None):
     root = request.scope.get("root_path", "").rstrip("/")
     entries = []
     if preview is not None and series is not None:
@@ -10622,7 +10730,8 @@ def render_public_share(request: Request, item_id: str, preview: SocialPreview |
             "share_root": root,
             "social_preview": preview,
             "entries": entries,
-            "play_url": f"{root}/puzzles/{quote(item_id, safe='')}?play=1" if preview is not None and series is None else None,
+            "play_url": f"{root}/{kind}/{quote(item_id, safe='')}?play=1" if preview and kind != "series" else None,
+            "open_label": "Open collection" if kind == "collections" else "Open puzzle",
         },
         status_code=200 if preview is not None else 404,
         headers=PREVIEW_HEADERS,
@@ -11001,13 +11110,18 @@ def web_attempt_puzzle(
     puzzle_revision: int | None = Form(None),
     db: Session = Depends(get_db),
 ):
-    user = require_web_user(request, db)
-    if isinstance(user, RedirectResponse):
-        return user
+    user = current_user(request, db) or guest_link_user_for_puzzle(request, db, puzzle_id)
+    if not getattr(user, "is_guest_link", False):
+        user = require_web_user(request, db)
+        if isinstance(user, RedirectResponse):
+            return user
+    else:
+        authorize_request(request, db, user)
     require_web_series_puzzle(request, db, user, puzzle_id)
     puzzle = revisions.locked_puzzle(db, puzzle_id)
     db.info["puzzle_play_revision"] = revisions.select_play_revision(db, puzzle, play_version, puzzle_revision)
-    result = submit_puzzle_attempt(puzzle_id, answer, user.id, db)
+    result = (submit_guest_attempt(db, puzzle, user, answer) if getattr(user, "is_guest_link", False)
+              else submit_puzzle_attempt(puzzle_id, answer, user.id, db))
     celebration = "?celebrate=1" if result.is_correct else ""
     return RedirectResponse(url=f"/puzzles/{puzzle_id}{celebration}", status_code=303)
 
@@ -12803,6 +12917,28 @@ def sync_offline_progress(
     }
 
 
+def record_guest_activity(db, puzzle, user, kind, details):
+    db.add(PuzzleGuestActivity(
+        session_id=user.guest_session.id,
+        revision_number=current_play_revision(db, puzzle),
+        kind=kind, details=details,
+    ))
+
+
+def record_guest_progress(db, puzzle, user, module, before, after, *, check=None):
+    before_found, before_total = module.progress_counter(before, puzzle.solution_payload)
+    found, total = module.progress_counter(after, puzzle.solution_payload)
+    complete = total > 0 and found >= total
+    if check is not None:
+        record_guest_activity(db, puzzle, user, "attempt", {
+            "target": check, "is_correct": complete, "found_count": found, "expected_count": total,
+        })
+    if complete and (before_total <= 0 or before_found < before_total):
+        record_guest_activity(db, puzzle, user, "solve", {
+            "found_count": found, "expected_count": total, "progress": after,
+        })
+
+
 @app.post("/api/puzzles/{puzzle_id}/progress", response_model=PuzzleProgressResponse)
 def save_progress(
     puzzle_id: str,
@@ -12825,7 +12961,9 @@ def save_progress(
         puzzle_type.progress_merger(payload, puzzle.solution_payload, progress.progress_payload or {})
         if puzzle_type.progress_merger else puzzle_type.progress_normalizer(payload, puzzle.solution_payload)
     )
-    if not getattr(user, "is_guest_link", False):
+    if getattr(user, "is_guest_link", False):
+        record_guest_progress(db, puzzle, user, puzzle_type, before, progress.progress_payload)
+    else:
         if record_progress_transition(db, puzzle, user.id, puzzle_type, before, progress.progress_payload) and completion_rewards.award(db, puzzle, user):
             response.headers["X-Puzzary-Rewards-Earned"] = "1"
     db.commit()
@@ -12868,7 +13006,10 @@ def play_action(
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     progress.progress_payload = state
-    if not getattr(user, "is_guest_link", False):
+    if getattr(user, "is_guest_link", False):
+        check = (payload.target or payload.kind) if payload.kind in {"check", "progressive_check", "check_entry"} else None
+        record_guest_progress(db, puzzle, user, puzzle_type, before, state, check=check)
+    else:
         if payload.kind in {"check", "progressive_check", "check_entry"}:
             found, expected = puzzle_type.progress_counter(state, puzzle.solution_payload)
             record_puzzle_event(db, puzzle.id, user.id, "attempt", {
@@ -12944,13 +13085,25 @@ def submit_attempt(
     if getattr(user, "is_guest_link", False):
         if payload.user_id is not None:
             raise HTTPException(403, "Guest links cannot submit for another player")
-        puzzle_type = get_puzzle_type(puzzle.puzzle_type)
-        is_correct, expected_count, matched_count = puzzle_type.answer_checker(payload.answer, puzzle.solution_payload)
-        return PuzzleAttemptResponse(is_correct=is_correct, message="Correct" if is_correct else "Not yet", expected_count=expected_count, matched_count=matched_count)
+        return submit_guest_attempt(db, puzzle, user, payload.answer)
     if payload.user_id is not None and payload.user_id != user.id:
         require_permission(user,'puzzles.progress.any')
     user_id = payload.user_id if payload.user_id is not None else user.id
     return submit_puzzle_attempt(puzzle_id, payload.answer, user_id, db, response)
+
+
+def submit_guest_attempt(db, puzzle, user, answer):
+    module = get_puzzle_type(puzzle.puzzle_type)
+    if module is None:
+        raise HTTPException(400, "Unsupported puzzle type")
+    if len(answer) > 65536:
+        raise HTTPException(422, "Guest answer is too long")
+    is_correct, expected, matched = module.answer_checker(answer, puzzle.solution_payload)
+    details = {"answer": answer, "is_correct": is_correct, "matched_count": matched, "expected_count": expected}
+    record_guest_activity(db, puzzle, user, "solve" if is_correct else "attempt", details)
+    db.commit()
+    return PuzzleAttemptResponse(is_correct=is_correct, message="Correct" if is_correct else "Not yet",
+                                 expected_count=expected, matched_count=matched)
 
 
 def submit_puzzle_attempt(
