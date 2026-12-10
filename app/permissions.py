@@ -224,6 +224,8 @@ def authorize_request(request, db, user, administrative=False):
         require(user, 'library.view'); return
     if path == '/offline':
         require(user, 'library.view'); return
+    if path.startswith('/api/offline/downloads'):
+        require(user, 'library.view'); require(user, 'puzzles.play'); return
     if path.startswith('/offline/puzzles/'):
         require(user, 'library.view'); require(user, 'puzzles.play'); return
     if path == '/api/account/stats':

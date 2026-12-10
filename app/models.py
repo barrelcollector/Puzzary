@@ -147,6 +147,7 @@ class User(Base):
     permission_overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     appearance_theme: Mapped[str] = mapped_column(String(80), default="")
     admin_layout: Mapped[str] = mapped_column(String(12), default="new")
+    offline_auto_download: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     roles: Mapped[list[PermissionRole]] = relationship(secondary=user_role_links)
     account_groups: Mapped[list[AccountGroup]] = relationship(
         secondary=account_group_user_links, back_populates="users"
@@ -669,6 +670,19 @@ class PuzzleSeriesEntry(Base):
 
     series: Mapped[PuzzleSeries] = relationship(back_populates="entries")
     puzzle: Mapped[Puzzle] = relationship(back_populates="series_entries")
+
+
+class OfflineDownloadRule(Base):
+    __tablename__ = "offline_download_rules"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+
+
+class OfflineDownloadPin(Base):
+    __tablename__ = "offline_download_pins"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), primary_key=True)
 
 
 class CompletionReward(Base):

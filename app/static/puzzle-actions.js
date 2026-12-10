@@ -12,7 +12,7 @@
     async action(kind, target = '') {
       if (!adapter) return false;
       const current = adapter.read ? adapter.read() : {};
-      if (!navigator.onLine && kind !== 'patch') {
+      if (kind !== 'patch' && (!navigator.onLine || document.body.dataset.offlinePuzzleId)) {
         if (kind === 'check' && window.PuzzaryOfflineCheck) {
           const result = await window.PuzzaryOfflineCheck({answers: current});
           message(result.message);

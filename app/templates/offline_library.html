@@ -12,9 +12,55 @@
   <div class="action-row"><button type="button" data-offline-sync>Sync now</button></div>
   <p class="notice" data-offline-status role="status" aria-live="polite" hidden></p>
 </section>
+{% if current_user.can('puzzles.play') %}
+<section class="panel" data-offline-rules>
+  <h2>Auto-download puzzles</h2>
+  <p>Each enabled rule can add puzzles to this device. Downloads run while Puzzary is open and connected.</p>
+  <label class="check-row"><input type="checkbox" data-rules-enabled disabled> Automatically download rule matches</label>
+  <label class="check-row"><input type="checkbox" data-rules-unmetered> Skip automatic downloads on detected metered connections</label>
+  <div class="action-row">
+    <button type="button" data-rules-add>Add auto-download</button>
+    <button type="button" class="ghost-button" data-rules-retry>Check and retry downloads</button>
+    <button type="button" class="ghost-button" data-rules-reset-exclusions hidden>Allow removed puzzles to download again</button>
+  </div>
+  <p class="muted" data-rules-sync></p>
+  <p data-rules-status role="status"></p>
+  <div class="list" data-rules-list></div>
+  <section data-rule-editor hidden aria-labelledby="offline-rule-editor-title">
+    <form class="stacked-form" data-rule-form>
+      <h3 id="offline-rule-editor-title">Edit auto-download</h3>
+      <label>Name <input name="name" maxlength="80" required></label>
+      <label>Download target
+        <select name="scope">
+          <option value="device">This device</option>
+          <option value="account">This user (all applicable devices)</option>
+        </select>
+      </label>
+      <small class="muted">Changing targets keeps copies already saved. Account rules apply when each device next opens Puzzary online.</small>
+      <label>Mode
+        <select name="mode">
+          <option value="simple">Simple filters</option>
+          <option value="advanced">Advanced query</option>
+        </select>
+      </label>
+      <div data-rule-filters></div>
+      <label class="check-row"><input type="checkbox" name="enabled" checked> Enable this rule</label>
+      <p data-rule-preview role="status"></p>
+      <div class="action-row">
+        <button type="button" class="ghost-button" data-rule-preview-button>Preview matches</button>
+        <button type="submit">Save rule</button>
+        <button type="button" class="ghost-button" data-rule-cancel>Cancel</button>
+      </div>
+    </form>
+  </section>
+  <h3>Individual account requests</h3>
+  <div class="list" data-rules-pins><p class="muted">Mark a puzzle for all applicable devices from its play page.</p></div>
+</section>
+{% endif %}
 <section class="panel">
   <h2>Saved puzzles</h2>
   <div class="list" data-offline-list><p class="muted">Loading saved puzzles…</p></div>
 </section>
-<script src="/static/offline-puzzles.js?v=2"></script>
+<script src="/static/offline-puzzles.js?v=3"></script>
 {% endblock %}
+{% block scripts %}<script src="/static/offline-rule-editor.js?v=1" defer></script>{% endblock %}

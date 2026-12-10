@@ -5,6 +5,9 @@
   const limitInput = document.querySelector("[data-offline-limit]");
   const storage = document.querySelector("[data-offline-storage]");
   const downloadButton = document.querySelector("[data-offline-download]");
+  const target = document.querySelector("[data-offline-target]");
+  const unmark = document.querySelector("[data-offline-unmark]");
+  let markedForAccount = false;
   const puzzleId = downloadButton?.dataset.puzzleId || document.body.dataset.offlinePuzzleId || "";
 
   function hydrateOfflineProgress() {
@@ -106,12 +109,21 @@
     return node.innerHTML;
   }
 
+  function renderDownloadButton() {
+    if (!downloadButton) return;
+    const downloaded = downloadButton.dataset.downloaded === "true";
+    downloadButton.textContent = target?.value === "account"
+      ? (markedForAccount ? "Download on this device" : "Mark for all devices")
+      : (downloaded ? "Remove offline download" : "Available offline");
+    if (unmark) unmark.hidden = !markedForAccount;
+  }
+
   async function render() {
     const items = await request("LIST_OFFLINE_PUZZLES");
     if (downloadButton) {
       const downloaded = items.some(item => item.puzzleId === puzzleId);
-      downloadButton.textContent = downloaded ? "Remove offline download" : "Available offline";
       downloadButton.dataset.downloaded = String(downloaded);
+      renderDownloadButton();
     }
     if (list) {
       list.innerHTML = items.length ? items.map(item => `<article class="row offline-puzzle-row"><span><a href="${escapeHtml(item.canonicalUrl)}"><strong>${escapeHtml(item.title)}</strong></a><small>${escapeHtml(item.puzzleType.replaceAll("_", " "))} · saved ${new Date(item.downloadedAt).toLocaleString()}${item.pending ? " · sync pending" : ""}</small></span><button type="button" class="ghost-button compact-button" data-remove-offline="${escapeHtml(item.puzzleId)}">Remove</button>${conflictActions(item)}</article>`).join("") : "<p class=\"muted\">No puzzles are saved on this device.</p>";
@@ -120,14 +132,38 @@
     return items;
   }
 
+  target?.addEventListener("change", renderDownloadButton);
+  function connectSettings() {
+    window.PuzzaryDownloads?.subscribe((_view, account) => {
+      markedForAccount = !!account?.pins.includes(puzzleId);
+      renderDownloadButton();
+    });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", connectSettings);
+  else connectSettings();
+
+  unmark?.addEventListener("click", async () => {
+    unmark.disabled = true;
+    try {
+      await window.PuzzaryDownloads.mark(puzzleId, "account", false);
+      setStatus("Account request removed. Saved copies remain on each device.");
+    } catch (error) { setStatus(error.message, true); }
+    finally { unmark.disabled = false; }
+  });
+
   downloadButton?.addEventListener("click", async () => {
     downloadButton.disabled = true;
     try {
-      if (downloadButton.dataset.downloaded === "true") {
+      if (target?.value === "account") {
+        await window.PuzzaryDownloads.mark(puzzleId, "account");
+        setStatus("Requested for this account. Each device downloads when it can sync.");
+      } else if (downloadButton.dataset.downloaded === "true") {
+        window.PuzzaryDownloads?.removed(puzzleId);
         await request("REMOVE_OFFLINE_PUZZLE", {puzzleId});
         setStatus("Offline download removed.");
       } else {
         await request("DOWNLOAD_OFFLINE_PUZZLE", {puzzleId, limit: limit()});
+        await window.PuzzaryDownloads?.mark(puzzleId, "device");
         setStatus("Puzzle is ready offline. Progress will sync after reconnecting.");
       }
       await render();
@@ -139,7 +175,12 @@
     const remove = event.target.closest("[data-remove-offline]");
     const conflict = event.target.closest("[data-conflict]");
     try {
-      if (remove) { await request("REMOVE_OFFLINE_PUZZLE", {puzzleId: remove.dataset.removeOffline}); setStatus("Offline download removed."); }
+      if (remove) {
+        const id = remove.dataset.removeOffline;
+        window.PuzzaryDownloads?.removed(id);
+        await request("REMOVE_OFFLINE_PUZZLE", {puzzleId: id});
+        setStatus("Offline download removed from this device.");
+      }
       if (conflict) { await request("RESOLVE_OFFLINE_CONFLICT", {puzzleId: conflict.dataset.id, choice: conflict.dataset.conflict}); setStatus(conflict.dataset.conflict === "server" ? "Server progress kept." : "This device's progress synchronized."); }
       if (remove || conflict) await render();
     } catch (error) { setStatus(error.message, true); }
@@ -150,12 +191,18 @@
     limitInput.value = String(value);
     localStorage.setItem("puzzary-offline-limit", String(value));
     setStatus(`Offline puzzle limit set to ${value}.`);
+    window.PuzzaryDownloads?.retry();
   });
   if (limitInput) limitInput.value = String(limit());
 
   document.querySelector("[data-offline-sync]")?.addEventListener("click", async event => {
     event.currentTarget.disabled = true;
-    try { await request("SYNC_OFFLINE_PROGRESS"); setStatus("Offline progress sync finished."); await render(); }
+    try {
+      await request("SYNC_OFFLINE_PROGRESS");
+      await window.PuzzaryDownloads?.retry();
+      setStatus("Offline progress sync finished.");
+      await render();
+    }
     catch (error) { setStatus(error.message, true); }
     finally { event.currentTarget.disabled = false; }
   });
@@ -165,5 +212,6 @@
     if (messages[event.data?.type]) { setStatus(messages[event.data.type], event.data.type === "OFFLINE_CONFLICT" || event.data.type === "OFFLINE_REMOVED"); render().catch(() => {}); }
   });
 
+  window.addEventListener("puzzary-offline-download-changed", () => render().catch(() => {}));
   render().catch(error => setStatus(error.message, true));
 })();

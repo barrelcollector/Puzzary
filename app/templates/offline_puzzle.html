@@ -14,7 +14,7 @@
 <script type="application/json" id="puzzary-offline-progress">{{ {"found_words": progress_found_words, "answers": progress_answers} | tojson }}</script>
 <script type="application/json" id="puzzary-offline-verification">{{ offline_verification | tojson }}</script>
 <script>document.body.dataset.offlinePuzzleId = {{ puzzle.id | tojson }};</script>
-<script src="/static/puzzle-actions.js?v=4"></script>
-<script src="/static/offline-puzzles.js?v=2"></script>
+<script src="/static/puzzle-actions.js?v=5"></script>
+<script src="/static/offline-puzzles.js?v=3"></script>
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
 {% endblock %}

@@ -3499,3 +3499,28 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
 .collection-entries .action-row {
   margin-block-start: .25rem;
 }
+
+[data-offline-rules] {
+  display: grid;
+  gap: 12px;
+}
+
+[data-offline-rules] > * { margin-block: 0; }
+[data-offline-rules] .row { flex-wrap: wrap; overflow-wrap: anywhere; }
+
+.offline-rule-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 12px;
+}
+
+.offline-rule-node {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+  border-inline-start: 2px solid var(--line);
+}
+
+.offline-rule-node select { min-width: 0; }
+.offline-rule-selects select { min-width: 0; }

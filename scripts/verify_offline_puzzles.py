@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
 import subprocess
 import sys
 import time
@@ -65,10 +66,12 @@ const input=root.querySelector('input'),status=root.querySelector('[data-test-st
 try{input.value=JSON.parse(root.dataset.answers||'{}').value||'';}catch(_e){}
 window.PuzzarySolo?.register({read:()=>({value:input.value}),apply:state=>{input.value=state.answers?.value||'';}});
 root.querySelector('[data-offline-check]').addEventListener('click',()=>window.PuzzarySolo?.action('check'));
-input.addEventListener('change',async()=>{const r=await fetch(root.dataset.progressUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:{value:input.value}})});status.textContent=r.ok?'Saved.':'Save failed.';});root.dataset.ready='true'; })();
+input.addEventListener('change',async()=>{const value=input.value;const r=await fetch(root.dataset.progressUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:{value}})});if(input.value===value)status.textContent=r.ok?'Saved.':'Save failed.';});root.dataset.ready='true'; })();
 """, encoding="utf-8")
 
-BASE = "http://127.0.0.1:8823"
+PORT = os.environ.get("PUZZARY_OFFLINE_QA_PORT", "8823")
+BROWSER = os.environ.get("PUZZARY_OFFLINE_QA_BROWSER", "chromium")
+BASE = f"http://127.0.0.1:{PORT}"
 os.environ.update({
     "DATABASE_URL": f"sqlite:///{DATABASE.as_posix()}",
     "SESSION_SECRET": "isolated-offline-test-secret",
@@ -78,8 +81,11 @@ os.environ.update({
 })
 
 from app.database import Base, SessionLocal, engine
-from app.main import SESSION_SECRET, hash_password
-from app.models import CompletionReward, EarnedReward, Puzzle, PuzzleProgress, User
+from app.main import SESSION_SECRET, hash_password, issue_api_token
+from app.models import (
+    CompletionReward, EarnedReward, Puzzle, PuzzleCollection, PuzzleCollectionEntry, PuzzleProgress,
+    PuzzleSeries, PuzzleSeriesEntry, User,
+)
 from app.permissions import initialize_permissions
 
 
@@ -96,6 +102,7 @@ with SessionLocal() as db:
     db.refresh(admin)
     db.refresh(player)
     admin_id, user_id = admin.id, player.id
+    token = issue_api_token(db, player)
     common = dict(puzzle_type="offline_test", theme="qa", difficulty="easy", prompt="Public prompt",
                   print_payload={}, play_payload={"kind": "offline_test"},
                   solution_payload={"answer": "correct", "secret": "NEVER_CACHE_THIS_SOLUTION"},
@@ -108,6 +115,22 @@ with SessionLocal() as db:
         Puzzle(id="offline-scheduled", title="Offline Scheduled", puzzle_metadata={}, publish_at=datetime.now(timezone.utc) + timedelta(days=1), **common),
         Puzzle(id="offline-reward", title="Offline Reward", puzzle_metadata={}, **common),
         CompletionReward(scope="puzzle", scope_id="offline-reward", message="Offline solve accepted"),
+        Puzzle(id="offline-account", title="Holiday Account", puzzle_metadata={}, **common),
+        Puzzle(id="offline-device", title="Offline Only This Device", puzzle_metadata={}, **common),
+        Puzzle(id="offline-series", title="Series opener", puzzle_metadata={}, **common),
+        Puzzle(id="offline-series-locked", title="Series locked", puzzle_metadata={}, **common),
+        Puzzle(id="offline-later", title="Holiday Later", puzzle_metadata={},
+               publish_at=datetime.now(timezone.utc) + timedelta(days=1), **common),
+        PuzzleCollection(id="offline-col", title="Offline collection", visibility="public", created_by_id=admin_id),
+        PuzzleCollection(id="offline-private-col", title="Private Offline collection", visibility="restricted", created_by_id=admin_id),
+        PuzzleSeries(id="offline-series-group", title="Offline series", require_previous=True, created_by_id=admin_id),
+    ])
+    db.flush()
+    db.add_all([
+        PuzzleCollectionEntry(collection_id="offline-col", puzzle_id="offline-account", position=1),
+        PuzzleCollectionEntry(collection_id="offline-private-col", puzzle_id="offline-series", position=1),
+        PuzzleSeriesEntry(series_id="offline-series-group", puzzle_id="offline-series", position=1),
+        PuzzleSeriesEntry(series_id="offline-series-group", puzzle_id="offline-series-locked", position=2),
     ])
     db.commit()
 
@@ -119,15 +142,41 @@ def session_cookie(user_id: int) -> str:
 
 def start_server():
     return subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8823"],
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", PORT],
         cwd=ROOT, env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+
+
+def set_connection(context, offline):
+    global server
+    if BROWSER == "chromium":
+        context.set_offline(offline)
+        return
+    # On these desktop runners Playwright can interrupt the navigation before
+    # the service worker sees it. Stop the fixture server instead.
+    if offline:
+        if server.poll() is None:
+            server.terminate()
+            server.wait(timeout=10)
+        return
+    if server.poll() is not None:
+        server = start_server()
+    for _ in range(120):
+        try:
+            if context.request.get(BASE + "/health").ok:
+                break
+        except Exception:
+            time.sleep(.1)
+    else:
+        raise RuntimeError("Offline QA server did not restart")
+    for page in context.pages:
+        page.evaluate('dispatchEvent(new Event("online"))')
 
 
 server = start_server()
 try:
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+        browser = getattr(playwright, BROWSER).launch(headless=True)
         desktop = browser.new_context(service_workers="allow", viewport={"width": 1280, "height": 900})
         desktop.add_cookies([{"name": "session", "value": session_cookie(user_id), "url": BASE}])
         admin_context = browser.new_context()
@@ -172,7 +221,7 @@ try:
         assert blocked_again.status == 409 and "digest" not in blocked_again.text().lower()
         assert desktop.request.get(BASE + "/api/puzzles/offline-scheduled/offline-package").status == 403
 
-        desktop.set_offline(True)
+        set_connection(desktop, True)
         page.goto(BASE + "/puzzles/offline-public", wait_until="domcontentloaded")
         assert "Offline copy" in page.locator("body").inner_text()
         page.wait_for_function("document.querySelector('.offline-test')?.dataset.ready === 'true'")
@@ -185,14 +234,17 @@ try:
         part_result = page.evaluate("PuzzaryOfflineCheck({answers:{value:'correct'}}, 'entry-1')")
         assert part_result["available"] and part_result["correct"]
         page.locator("[data-offline-value]").fill("device-value")
-        page.locator("[data-offline-value]").dispatch_event("change")
+        page.locator("[data-offline-value]").blur()
         page.wait_for_function("document.querySelector('[data-test-status]').textContent === 'Saved.'")
         page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("document.querySelector('.offline-test')?.dataset.ready === 'true'")
         assert page.locator("[data-offline-value]").input_value() == "device-value"
 
-        desktop.set_offline(False)
+        set_connection(desktop, False)
         page.wait_for_function("navigator.onLine")
-        for _ in range(50):
+        if BROWSER != "chromium":
+            page.evaluate("window.PuzzaryDownloads.retry()")
+        for _ in range(120):
             with SessionLocal() as db:
                 progress = db.query(PuzzleProgress).filter_by(puzzle_id="offline-public", user_id=user_id).one_or_none()
                 if progress and progress.progress_payload.get("answers", {}).get("value") == "device-value":
@@ -201,16 +253,16 @@ try:
         else:
             raise AssertionError("Offline progress did not synchronize")
 
-        desktop.set_offline(True)
+        set_connection(desktop, True)
         page.locator("[data-offline-value]").fill("offline-conflict")
-        page.locator("[data-offline-value]").dispatch_event("change")
+        page.locator("[data-offline-value]").blur()
         page.wait_for_function("document.querySelector('[data-test-status]').textContent === 'Saved.'")
         with SessionLocal() as db:
             progress = db.query(PuzzleProgress).filter_by(puzzle_id="offline-public", user_id=user_id).one()
             progress.progress_payload = {"answers": {"value": "other-device"}}
             progress.updated_at = datetime.now(timezone.utc) + timedelta(seconds=1)
             db.commit()
-        desktop.set_offline(False)
+        set_connection(desktop, False)
         page.wait_for_timeout(500)
         page.goto(BASE + "/offline")
         assert page.locator("[data-offline-list]").count() == 1, page.locator("body").inner_text()
@@ -219,22 +271,23 @@ try:
         page.locator('[data-conflict="server"]').click()
         page.wait_for_function("!document.querySelector('[data-conflict]')")
 
-        desktop.set_offline(True)
+        set_connection(desktop, True)
         page.goto(BASE + "/puzzles/offline-public", wait_until="domcontentloaded")
+        page.wait_for_function("document.querySelector('.offline-test')?.dataset.ready === 'true'")
         assert page.locator("[data-offline-value]").input_value() == "other-device"
-        desktop.set_offline(False)
+        set_connection(desktop, False)
         page.goto(BASE + "/puzzles/offline-reward")
         page.locator("[data-offline-download]").click()
         page.wait_for_function("document.querySelector('[data-offline-download]').dataset.downloaded === 'true'")
         # Disconnect the isolated server as well as the page so worker fetches cannot reach it.
         server.terminate()
         server.wait(timeout=10)
-        desktop.set_offline(True)
+        set_connection(desktop, True)
         page.goto(BASE + "/puzzles/offline-reward", wait_until="domcontentloaded")
         page.wait_for_function("document.querySelector('.offline-test')?.dataset.ready === 'true'")
         page.locator("[data-offline-value]").fill("correct")
         with page.expect_response(lambda response: response.url.endswith("/offline-reward/progress")) as saved:
-            page.locator("[data-offline-value]").dispatch_event("change")
+            page.locator("[data-offline-value]").blur()
         assert saved.value.status == 202, saved.value.status
         assert saved.value.headers["x-puzzary-offline"] == "queued"
         with SessionLocal() as db:
@@ -249,7 +302,7 @@ try:
                 time.sleep(.1)
         else:
             raise RuntimeError("Offline QA server did not restart")
-        desktop.set_offline(False)
+        set_connection(desktop, False)
         page.goto(BASE + "/offline")
         page.get_by_role("dialog", name="Completion rewards").get_by_text("Offline solve accepted").wait_for()
         page.get_by_role("dialog", name="Completion rewards").get_by_role("button", name="Close", exact=True).click()
@@ -258,12 +311,117 @@ try:
         with SessionLocal() as db:
             assert db.query(EarnedReward).count() == 1
 
-        mobile = browser.new_context(service_workers="allow", viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        mobile = browser.new_context(service_workers="allow", viewport={"width": 390, "height": 844},
+                                     is_mobile=BROWSER != "firefox", has_touch=True)
         mobile.add_cookies([{"name": "session", "value": session_cookie(user_id), "url": BASE}])
         mobile_page = mobile.new_page()
         mobile_page.goto(BASE + "/offline")
         assert mobile_page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        api_url = BASE + "/api/offline/downloads"
+        automation = playwright.request.new_context(extra_http_headers={"Authorization": f"Bearer {token}"})
+        anonymous = playwright.request.new_context()
+        assert anonymous.get(api_url).status == 401
+        assert automation.get(api_url).json()["enabled"] is False
+        assert desktop.request.put(api_url + "/enabled", data={"enabled": True}).status == 403
+        assert "Private Offline collection" not in automation.get(api_url + "/choices").text()
+        scope = {"name": "Standalones", "simple": {"standalone": True}}
+        preview = automation.post(api_url + "/preview", data=scope).json()
+        assert {item["id"] for item in preview["puzzles"]} == {"offline-public", "offline-reward", "offline-device"}
+
+        series_rule = {"name": "Series", "simple": {"series": ["offline-series-group"]}}
+        preview = automation.post(api_url + "/preview", data=series_rule).json()
+        assert [item["id"] for item in preview["puzzles"]] == ["offline-series"]
+
+        def condition(field, comparison, *values):
+            return {"op": "condition", "field": field, "comparison": comparison, "values": list(values)}
+
+        advanced = {
+            "name": "Account holiday", "mode": "advanced",
+            "advanced": {"op": "all", "children": [
+                condition("type", "is", "offline_test"),
+                condition("collection", "is", "offline-col"),
+                condition("creator", "is", str(admin_id)),
+                condition("title", "contains", "Holiday"),
+                {"op": "not", "children": [{"op": "any", "children": [
+                    condition("title", "starts_with", "Ignore"),
+                    condition("title", "is", "Unrelated"),
+                ]}]},
+            ]},
+        }
+        preview = automation.post(api_url + "/preview", data=advanced).json()
+        assert [item["id"] for item in preview["puzzles"]] == ["offline-account"]
+        invalid = {"name": "Malformed", "mode": "advanced", "advanced": {"op": "not", "children": []}}
+        assert automation.post(api_url + "/preview", data=invalid).status == 422
+        for puzzle_id in ("offline-protected", "offline-hidden", "offline-scheduled", "offline-series-locked"):
+            assert automation.put(api_url + "/pins", data={"puzzle_ids": [puzzle_id]}).status in (404, 409)
+
+        account_id, overlap_id = str(uuid4()), str(uuid4())
+        assert automation.put(api_url + "/rules/" + account_id, data=advanced).ok
+        overlap = {"name": "Collection picks", "simple": {"collections": ["offline-col"]}}
+        for _ in range(2):
+            assert automation.put(api_url + "/rules/" + overlap_id, data=overlap).ok
+        assert len(automation.get(api_url).json()["rules"]) == 2
+        assert admin_context.request.get(api_url).json()["rules"] == []
+        assert automation.post(api_url + "/selection", data={}).json()["matches"] == []
+        assert automation.put(api_url + "/enabled", data={"enabled": True}).ok
+        selected = automation.post(api_url + "/selection", data={}).json()
+        assert len(selected["matches"]) == 1 and len(selected["matches"][0]["rules"]) == 2
+
+        page.bring_to_front()
+        page.goto(BASE + "/offline")
+        page.get_by_role("button", name="Add auto-download").click()
+        page.get_by_role("textbox", name="Name", exact=True).fill("Device title")
+        page.locator("[data-rule-form] select[name=mode]").select_option("advanced")
+        page.get_by_label("Value", exact=True).fill("Only This Device")
+        page.get_by_role("button", name="Preview matches").click()
+        page.get_by_text("1 matching puzzles. Offline Only This Device", exact=False).wait_for()
+        page.get_by_role("button", name="Save rule").click()
+        page.locator('[data-remove-offline="offline-device"]').wait_for()
+        page.locator('[data-remove-offline="offline-account"]').wait_for()
+        original_rule = page.locator("[data-rules-list] article").filter(has_text="Device title")
+        original_rule.get_by_role("button", name="Duplicate", exact=True).click()
+        page.get_by_role("textbox", name="Name", exact=True).fill("Duplicate device rule")
+        page.get_by_role("button", name="Save rule").click()
+        duplicate_rule = page.locator("[data-rules-list] article").filter(has_text="Duplicate device rule")
+        duplicate_rule.get_by_role("button", name="Disable", exact=True).click()
+        duplicate_rule.get_by_role("button", name="Enable", exact=True).wait_for()
+        duplicate_rule.get_by_role("button", name="Delete", exact=True).click()
+        duplicate_rule.wait_for(state="detached")
+        page.locator('[data-remove-offline="offline-device"]').wait_for()
+        assert original_rule.count() == 1
+        mobile_page.bring_to_front()
+        mobile_page.reload()
+        mobile_page.locator('[data-remove-offline="offline-account"]').wait_for()
+        assert mobile_page.locator('[data-remove-offline="offline-device"]').count() == 0
+        assert mobile_page.locator('[data-remove-offline="offline-public"]').count() == 0
+
+        mobile_page.goto(BASE + "/puzzles/offline-public")
+        mobile_page.locator("[data-offline-target]").select_option("account")
+        mobile_page.get_by_role("button", name="Mark for all devices").click()
+        mobile_page.get_by_role("button", name="Unmark for all devices").wait_for()
+        assert "offline-public" in automation.get(api_url).json()["pins"]
+
+        with SessionLocal() as db:
+            db.get(Puzzle, "offline-later").publish_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+            db.add(PuzzleCollectionEntry(collection_id="offline-col", puzzle_id="offline-later", position=2))
+            db.commit()
+        mobile_page.goto(BASE + "/offline")
+        mobile_page.locator('[data-remove-offline="offline-later"]').wait_for()
+        page.bring_to_front()
+        page.get_by_role("button", name="Check and retry downloads").click()
+        page.locator('[data-remove-offline="offline-later"]').wait_for()
+
+        assert automation.delete(api_url + "/rules/" + overlap_id).ok
+        assert automation.put(api_url + "/rules/" + account_id, data=advanced | {"enabled": False}).ok
+        assert automation.put(api_url + "/pins", data={"puzzle_ids": ["offline-public"], "marked": False}).ok
+        page.reload()
+        page.locator('[data-remove-offline="offline-later"]').wait_for()
+        page.locator('[data-remove-offline="offline-account"]').click()
+        page.locator('[data-remove-offline="offline-account"]').wait_for(state="detached")
+        assert automation.put(api_url + "/rules/" + account_id, data=advanced).ok
+        page.get_by_role("button", name="Check and retry downloads").click()
+        page.locator('[data-remove-offline="offline-account"]').wait_for(state="detached")
         mobile.close()
         browser.close()
 finally:
@@ -274,4 +432,4 @@ finally:
         server.kill()
         server.wait()
 
-print("Offline download security, persistence, synchronization, conflicts, and responsive layouts passed.")
+print("Offline download security, persistence, synchronization, rules, device scopes, API intent, and responsive layouts passed.")

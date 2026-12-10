@@ -308,6 +308,8 @@ app.include_router(core_updates.router)
 app.include_router(backup_admin.router)
 from app import completion_rewards
 app.include_router(completion_rewards.router)
+from app import offline_downloads
+app.include_router(offline_downloads.router)
 templates.env.globals['reward_csrf'] = native_auth.csrf_token
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
@@ -10549,7 +10551,7 @@ def offline_library(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(request, "offline_library.html", {
         "request": request,
         "current_user": user,
-    })
+    }, headers={"Cache-Control": "private, no-store", "X-Puzzary-Offline-Scope": str(user.id)})
 
 
 def offline_play_context(request: Request, db: Session, puzzle: Puzzle, user) -> dict:
@@ -10591,9 +10593,9 @@ def offline_puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(
         raise HTTPException(409, reason)
     require_series_access(db, puzzle, user, series_group_for_request(request, db, puzzle))
     response = templates.TemplateResponse(
-        request, "offline_puzzle.html", offline_play_context(request, db, puzzle, user)
+        request, "offline_puzzle.html", offline_play_context(request, db, puzzle, user),
+        headers={"Cache-Control": "private, no-store", "X-Puzzary-Offline-Scope": str(user.id)},
     )
-    response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -12837,13 +12839,15 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     if play_script and not play_script.startswith("/"):
         play_script = f"/static/{play_script}"
     assets = [
-        "/static/styles.css?v=61",
+        "/static/styles.css?v=64",
         "/static/navigation.js?v=1",
         "/static/pwa.js?v=3",
-        "/static/puzzle-actions.js?v=4",
+        "/static/puzzle-actions.js?v=5",
         "/static/puzzle-revision.js?v=1",
         "/static/puzzle-focus.js?v=1",
-        "/static/offline-puzzles.js?v=2",
+        "/static/offline-puzzles.js?v=3",
+        "/static/offline-downloads.js?v=1",
+        "/static/offline-rule-editor.js?v=1",
         "/static/brand/puzzary-mark.svg?v=1",
     ]
     if play_script:
@@ -12855,6 +12859,7 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
         "puzzle_type": puzzle.puzzle_type,
         "canonical_url": f"/puzzles/{puzzle.id}",
         "download_url": f"/offline/puzzles/{puzzle.id}",
+        "user_scope": str(user.id),
         "assets": assets,
         "puzzle_version": offline_puzzle_version(puzzle),
         "progress": response.model_dump(),
@@ -12874,6 +12879,8 @@ def sync_offline_progress(
     db: Session = Depends(get_db),
 ) -> dict:
     user = require_api_user(request, db)
+    if request.headers.get("X-Puzzary-Offline-Scope", str(user.id)) != str(user.id):
+        raise HTTPException(403, "The signed-in account changed.")
     puzzle = revisions.locked_puzzle(db, puzzle_id)
     eligible, reason = offline_puzzle_eligibility(puzzle, user)
     if not eligible:
