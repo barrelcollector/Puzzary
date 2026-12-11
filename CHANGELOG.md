@@ -6,6 +6,15 @@ are versioned independently in their own repositories.
 
 ## [Unreleased]
 
+### Added
+
+- Offline puzzle auto-downloads with saved simple filters and advanced rules.
+  From the Offline library, choose this device or your account for a rule or
+  an individual puzzle. Account-wide requests also work through the API.
+  Devices download eligible puzzles when Puzzary is open and online.
+- Guest share previews for eligible puzzles, series, and collections, plus
+  admin access to guest links and recorded guest solve activity.
+
 ## [0.1.0-beta.2] - 2026-12-04
 
 ### Added
