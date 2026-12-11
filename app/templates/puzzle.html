@@ -76,7 +76,14 @@
   <aside class="side">
     {% if offline_eligible and not current_user.is_guest %}
       <section class="panel puzzle-focus-optional" aria-label="Offline download">
-System.Object[]
+        <label>Offline download target
+          <select data-offline-target>
+            <option value="device">This device</option>
+            <option value="account">This user (all applicable devices)</option>
+          </select>
+        </label>
+        <button type="button" class="ghost-button compact-button" data-offline-download data-puzzle-id="{{ puzzle.id }}">Available offline</button>
+        <button type="button" class="ghost-button compact-button" data-offline-unmark hidden>Unmark for all devices</button>
         <p class="notice" data-offline-status role="status" hidden></p>
       </section>
     {% endif %}
