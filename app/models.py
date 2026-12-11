@@ -147,6 +147,7 @@ class User(Base):
     permission_overrides: Mapped[dict] = mapped_column(JSON, default=dict)
     appearance_theme: Mapped[str] = mapped_column(String(80), default="")
     admin_layout: Mapped[str] = mapped_column(String(12), default="new")
+    offline_auto_download: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     roles: Mapped[list[PermissionRole]] = relationship(secondary=user_role_links)
     account_groups: Mapped[list[AccountGroup]] = relationship(
         secondary=account_group_user_links, back_populates="users"
@@ -671,6 +672,19 @@ class PuzzleSeriesEntry(Base):
     puzzle: Mapped[Puzzle] = relationship(back_populates="series_entries")
 
 
+class OfflineDownloadRule(Base):
+    __tablename__ = "offline_download_rules"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+
+
+class OfflineDownloadPin(Base):
+    __tablename__ = "offline_download_pins"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id", ondelete="CASCADE"), primary_key=True)
+
+
 class CompletionReward(Base):
     __tablename__ = "completion_rewards"
     scope: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -699,6 +713,7 @@ class PuzzleGuestLink(Base):
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
     puzzle_id: Mapped[str] = mapped_column(ForeignKey("puzzles.id"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_encrypted: Mapped[str | None] = mapped_column(Text, deferred=True)
     label: Mapped[str] = mapped_column(String(120), default="")
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
@@ -727,6 +742,18 @@ class PuzzleGuestSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     link: Mapped[PuzzleGuestLink] = relationship(back_populates="sessions")
+    activity: Mapped[list[PuzzleGuestActivity]] = relationship(cascade="all, delete-orphan")
+
+
+class PuzzleGuestActivity(Base):
+    __tablename__ = "puzzle_guest_activity"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("puzzle_guest_sessions.id", ondelete="CASCADE"), index=True)
+    revision_number: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class GroupSolve(Base):

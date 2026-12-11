@@ -113,3 +113,60 @@ services, and release processes belong to their respective projects.
 - `POST /api/issues`, `PUT /api/issues/{id}`, and `POST /api/issues/{id}/publish` create and publish bundles for authorized automation accounts.
 
 All selections are authorized server-side. Draft, archived, scheduled, unlisted, password-protected, and sequential-series content keeps its normal Puzzary access rules.
+
+
+## Offline download requests
+
+Use a personal API token with API access, library access, and puzzle play
+permission. These endpoints act on the authenticated account. They do not
+accept another user ID or a device ID. The API records desired downloads.
+Each applicable device fetches its copies when Puzzary is open and online.
+
+| Endpoint | Request and result |
+| --- | --- |
+| GET /api/offline/downloads | Returns the master switch, all saved account rules, and explicit puzzle IDs. |
+| PUT /api/offline/downloads/enabled | Set the master switch with {"enabled": true}. |
+| PUT /api/offline/downloads/rules/{rule_id} | Create or replace a named rule using a stable client-generated UUID. |
+| DELETE /api/offline/downloads/rules/{rule_id} | Remove a rule. Repeating a deletion is safe. |
+| PUT /api/offline/downloads/pins | Send {"puzzle_ids": ["id1", "id2"], "marked": true} to request a batch, or false to unmark it. |
+| POST /api/offline/downloads/preview | Send a rule and receive a count and up to 12 eligible matches. |
+| GET /api/offline/downloads/choices | Lists choices allowed for the current account, with stable IDs and labels. |
+
+Repeated PUTs with the same identifier and data are idempotent. Lists return
+all saved account rules (up to 20) and explicit requests. Pin changes accept
+up to 100 unique puzzle IDs per request. Use smaller batches for very large
+changes. These endpoints have no separate per-minute quota. The download
+planner batches work per device and polls about once per minute while open.
+The API does not guarantee a time by which devices finish downloading.
+
+A simple rule has name, enabled, mode set to simple, and a simple object
+with any of types, series, collections (arrays of IDs), and standalone
+(a boolean). An advanced rule uses mode advanced and an advanced query.
+For example:
+
+```json
+{
+  "name": "Holiday collection",
+  "enabled": true,
+  "mode": "advanced",
+  "advanced": {
+    "op": "all",
+    "children": [
+      {"op": "condition", "field": "collection", "comparison": "is", "values": ["collection-id"]},
+      {"op": "condition", "field": "title", "comparison": "contains", "values": ["Holiday"]}
+    ]
+  }
+}
+```
+
+Group operators are all, any, and not. NOT takes one child. Conditions
+support is, is_not, in, not_in, is_empty, and is_not_empty. Title, difficulty,
+and theme also accept contains, does_not_contain, and starts_with. Queries
+are limited to 40 nodes and five levels. Types use module slugs; series,
+collections, creators, and tags use stable IDs as strings. Rule evaluation
+and manual requests both apply the regular offline eligibility checks.
+
+401 indicates missing or invalid authentication. 403 indicates missing
+permissions. 404 indicates an unavailable puzzle. 409 indicates a rule limit
+or a puzzle that cannot be downloaded. 422 indicates invalid input. The
+device's saved copies and progress are separate from account requests.

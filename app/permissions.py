@@ -224,6 +224,8 @@ def authorize_request(request, db, user, administrative=False):
         require(user, 'library.view'); return
     if path == '/offline':
         require(user, 'library.view'); return
+    if path.startswith('/api/offline/downloads'):
+        require(user, 'library.view'); require(user, 'puzzles.play'); return
     if path.startswith('/offline/puzzles/'):
         require(user, 'library.view'); require(user, 'puzzles.play'); return
     if path == '/api/account/stats':
@@ -304,6 +306,10 @@ def authorize_request(request, db, user, administrative=False):
         else: require(user,'issues.edit.own')
         return
     if path.startswith('/admin/series') or name == 'api_set_public_share_preview':
+        if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
+            raise HTTPException(403, 'Puzzle metadata permission required')
+        return
+    if name == 'admin_guest_link_review':
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return

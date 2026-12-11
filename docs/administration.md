@@ -123,6 +123,26 @@ Custom thumbnail files and guest-link settings have their own management
 controls. Access secrets and raw historical solutions are excluded from the
 history views.
 
+## Share links and guest activity
+
+Enable **Public sharing preview** for a published puzzle to share its title,
+puzzle type, and safe thumbnail in messaging apps. Public puzzle URLs and
+eligible guest links use the same preview. Guest links for unlisted or
+password-protected puzzles use the site preview, and the public card URLs
+never contain the guest token. An opted-in series and a public collection
+have their own preview URLs. Collections can use their public cover.
+
+Use **Admin → Puzzles → Guest share links → Link and activity** to recover an
+active URL. An older link stored only as a hash becomes recoverable after a
+new guest joins with it. Expired and revoked links retain their history.
+Admins with activity review permission can open a guest to see saved progress,
+answer checks, and completed solve snapshots, including solves before a reset.
+These records are for solo guest play through a link. Signed-in and Group Solve
+activity use their existing histories.
+
+External crawlers need to reach the configured public HTTPS URL and its image.
+Telegram and other platforms may reuse a previously cached preview.
+
 ## Puzzle modules
 
 Puzzle implementations and optional content packages are installed under

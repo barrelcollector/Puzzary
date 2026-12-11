@@ -15,7 +15,7 @@
         <p>{{ social_preview.description }}</p>
         {% if play_url %}
           <img class="social-puzzle-card" src="{{ social_preview.image }}" alt="" width="1200" height="630">
-          <a class="button-link" href="{{ play_url }}">Open puzzle</a>
+          <a class="button-link" href="{{ play_url }}">{{ open_label }}</a>
         {% elif entries %}
           <ul>
             {% for entry in entries %}

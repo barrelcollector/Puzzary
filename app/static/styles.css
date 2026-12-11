@@ -3436,6 +3436,43 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
   .admin-layout-new .admin-puzzle > .inline-form > * { grid-column:auto; }
 }
 
+.guest-link-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.guest-link-settings > label,
+.guest-link-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.guest-link-settings > label input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.guest-link-settings-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.guest-link-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guest-link-checkbox input { width: auto; }
+.guest-link-settings-actions button { width: auto; }
+.guest-link-row { flex-wrap: wrap; }
+
 .collection-cover {
   display: block;
   max-width: min(100%, 30rem);
@@ -3462,3 +3499,28 @@ button.minesweeper-cell:not(.is-revealed):hover { filter:brightness(.92); }
 .collection-entries .action-row {
   margin-block-start: .25rem;
 }
+
+[data-offline-rules] {
+  display: grid;
+  gap: 12px;
+}
+
+[data-offline-rules] > * { margin-block: 0; }
+[data-offline-rules] .row { flex-wrap: wrap; overflow-wrap: anywhere; }
+
+.offline-rule-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 12px;
+}
+
+.offline-rule-node {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+  border-inline-start: 2px solid var(--line);
+}
+
+.offline-rule-node select { min-width: 0; }
+.offline-rule-selects select { min-width: 0; }

@@ -411,7 +411,7 @@
                 <small class="muted">Unlisted puzzles stay out of search, latest, publishing, and the public Group Solve lobby.</small>
               </label>
               {% if can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
-                {% with share_item=puzzle, share_help='Off by default. Turn on to share this published puzzle’s title, type, and thumbnail with anyone who has its link.' %}
+                {% with share_item=puzzle, share_field_id='sharing-preview-' ~ puzzle.id, share_help='Off by default. Turn on to share this published puzzle’s title, type, and thumbnail with anyone who has its link.' %}
                   {% include "share_preview_field.html" %}
                 {% endwith %}
               {% endif %}
@@ -442,20 +442,30 @@
             <details class="guest-link-manager">
               <summary>Guest share links ({{ puzzle.guest_links | length }})</summary>
               {% if puzzle_is_published(puzzle) %}
-              <form class="inline-form" method="post" action="/admin/puzzles/{{ puzzle.id }}/guest-links">
+              <p class="muted">
+                {% if guest_share_preview_available(puzzle) %}Guest links show the puzzle title, type, and thumbnail.
+                {% elif not puzzle.public_share_preview %}Guest links show the site preview. {% if can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}<a href="#sharing-preview-{{ puzzle.id }}">Turn on Public sharing preview above and save.</a>{% endif %}
+                {% else %}Guest links show the site preview while this puzzle is restricted.{% endif %}
+              </p>
+              <form class="guest-link-settings" method="post" action="/admin/puzzles/{{ puzzle.id }}/guest-links">
                 <label>Label <input name="label" maxlength="120" placeholder="Optional note"></label>
                 <label>Expires <input name="expires_at" type="datetime-local"><small class="muted">{{ puzzary_timezone }}; blank means no expiration.</small></label>
                 <label>Use limit <input name="max_uses" type="number" min="0" max="100000" value="0"><small class="muted">0 is unlimited; counted once per new guest browser.</small></label>
                 <label>Concurrent guests <input name="max_concurrent_guests" type="number" min="0" max="1000" value="0"><small class="muted">0 is unlimited; active means seen in the last 20 minutes.</small></label>
-                <label><input name="allow_group_solve" type="checkbox" value="true"> Allow Group Solve guest entry</label>
-                <button type="submit">Create guest link</button>
+                <div class="guest-link-settings-actions">
+                  <label class="guest-link-checkbox"><input name="allow_group_solve" type="checkbox" value="true"> Allow Group Solve guest entry</label>
+                  <button type="submit">Create guest link</button>
+                </div>
               </form>
               {% else %}<p class="muted">Publish and activate this puzzle before creating a guest link.</p>{% endif %}
               <div class="list compact">
                 {% for link in puzzle.guest_links | sort(attribute='created_at', reverse=true) %}
-                <div class="row">
+                <div class="row guest-link-row">
                   <span><strong>{{ link.label or 'Guest link' }}</strong><small>{{ link.use_count }} use{% if link.use_count != 1 %}s{% endif %}{% if link.max_uses %} / {{ link.max_uses }} max{% endif %}{% if link.expires_at %} / expires {{ local_datetime_label(link.expires_at) }}{% endif %}{% if link.allow_group_solve %} / Group Solve enabled{% endif %}</small></span>
+                  <div class="action-row">
+                  <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/guest-links/{{ link.id }}">Link and activity</a>
                   {% if link.revoked_at %}<span class="status-pill">Revoked</span>{% elif not guest_link_is_valid(link) %}<span class="status-pill">Expired</span>{% else %}<form method="post" action="/admin/puzzles/{{ puzzle.id }}/guest-links/{{ link.id }}/revoke"><button type="submit" class="danger-button">Revoke</button></form>{% endif %}
+                  </div>
                 </div>
                 {% else %}<p class="muted">No guest links yet.</p>{% endfor %}
               </div>
@@ -463,6 +473,7 @@
             {% endif %}
             <div class="action-row">
               <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Open</a>
+              {% if puzzle_share_available(puzzle) %}<a class="ghost-link" href="/puzzles/{{ puzzle.id }}/share">Public preview link</a>{% endif %}
               {% if can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a> <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions">Version history</a>{% endif %}
               {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/rewards/puzzle/{{ puzzle.id }}">Completion reward</a>{% endif %}
               {% if current_user.can('puzzles.export') %}<a class="ghost-link" href="/api/puzzles/{{ puzzle.id }}/export">Export</a>{% endif %}

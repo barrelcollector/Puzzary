@@ -16,9 +16,6 @@
     {% if puzzle_type_definition and puzzle_type_definition.supports_print and not puzzle_type_definition.digital_only %}
       <a class="button-link" data-puzzle-print-link href="/puzzles/{{ puzzle.id }}/print{% if group_id %}?group={{ group_id | urlencode }}{% endif %}">Print</a>
     {% endif %}
-    {% if offline_eligible %}
-      <button type="button" class="ghost-button compact-button" data-offline-download data-puzzle-id="{{ puzzle.id }}">Available offline</button>
-    {% endif %}
     {% endif %}
     <code>{{ puzzle.id }}</code>
     <button type="button" class="ghost-button compact-button puzzle-focus-toggle" data-puzzle-focus-toggle aria-pressed="false" hidden>Focus mode</button>
@@ -77,6 +74,19 @@
   </div>
 
   <aside class="side">
+    {% if offline_eligible and not current_user.is_guest %}
+      <section class="panel puzzle-focus-optional" aria-label="Offline download">
+        <label>Offline download target
+          <select data-offline-target>
+            <option value="device">This device</option>
+            <option value="account">This user (all applicable devices)</option>
+          </select>
+        </label>
+        <button type="button" class="ghost-button compact-button" data-offline-download data-puzzle-id="{{ puzzle.id }}">Available offline</button>
+        <button type="button" class="ghost-button compact-button" data-offline-unmark hidden>Unmark for all devices</button>
+        <p class="notice" data-offline-status role="status" hidden></p>
+      </section>
+    {% endif %}
     {% if not playable_puzzle_type and puzzle_type_definition %}
       <form class="panel" method="post" action="/web/puzzles/{{ puzzle.id }}/attempts">
         <input type="hidden" name="play_version" value="{{ puzzle.play_version }}">
@@ -202,9 +212,9 @@
 <script src="/static/puzzle-revision.js?v=1"></script>
 <script src="/static/celebration.js?v=4"></script>
 <script src="/static/group-solve.js?v=21"></script>
-<script src="/static/puzzle-actions.js?v=4"></script>
+<script src="/static/puzzle-actions.js?v=5"></script>
 <script src="/static/puzzle-focus.js?v=1"></script>
-{% if offline_eligible %}<script src="/static/offline-puzzles.js?v=2"></script>{% endif %}
+{% if offline_eligible %}<script src="/static/offline-puzzles.js?v=3"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.supports_current_print %}<script src="/static/puzzle-print.js?v=1"></script>{% endif %}
 {% endblock %}

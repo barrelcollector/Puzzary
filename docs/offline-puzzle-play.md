@@ -1,15 +1,45 @@
 # Offline puzzle play
 
-Puzzary supports opt-in, per-browser downloads for eligible solo puzzles. A
-signed-in player chooses **Available offline** on a puzzle, then manages saved
-puzzles, the local item limit, synchronization, removal, and conflicts from
-**Offline** in the main navigation.
+Puzzary supports opt-in downloads for eligible solo puzzles. On a puzzle page,
+choose **This device** and **Available offline** to save it here. Choose
+**This user (all applicable devices)** to request it for every supported browser
+or installed PWA signed into your account. Manage copies, storage limits,
+synchronization, and conflicts from **Offline** in the main navigation.
 
 A common private-hosting workflow is to download puzzles while connected to a
 home LAN, play while away, and synchronize after returning. The server does not
 need public internet exposure, but PWA and service-worker features on another
 device still require a trusted HTTPS origin. See the
 [LAN-only offline travel guide](lan-only-offline.md).
+
+## Automatic downloads
+
+In **Offline → Auto-download puzzles**, turn on automatic downloads and add a
+named rule. **Simple filters** match any selected type, series, collection, or
+standalone puzzle. A puzzle is standalone only when it belongs to neither a
+series nor a collection. **Advanced query** supports AND, OR, and NOT groups
+using type, series, collection, creator, title, tag, difficulty, and theme.
+Preview the count and a sample of matching puzzles before saving.
+
+Each rule has its own enabled state and target. Device rules stay in the
+current browser. Account rules and individual account requests are picked up
+by the same account on other devices. Rules combine by OR and each device
+saves a single copy. The master switch pauses automatic rules. Individual
+requests continue to sync independently. Editing, disabling, moving, or
+deleting a rule preserves downloaded copies. Removing a copy excludes that
+puzzle from automatic downloads on this device until you request it again
+or clear device exclusions. Unmarking an account request preserves copies
+already saved on all devices.
+
+An applicable device needs a supported browser, a trusted HTTPS origin
+(or localhost), an active signed-in session, and available browser storage.
+Puzzary checks when the app opens, reconnects, becomes visible, and periodically
+while it is open. A closed browser or PWA may wait until it is reopened. The
+device limit caps downloads, and copies with pending or conflicting progress
+are kept until that progress is resolved. Individual requests are processed
+first. The optional network setting pauses automatic jobs on connections the
+browser identifies as cellular, slow, or in data-saving mode. Some browsers
+provide no connection details. If a job fails, use **Check and retry downloads**.
 
 ## Security and access
 

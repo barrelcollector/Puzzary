@@ -30,7 +30,7 @@ from playwright.sync_api import Error, sync_playwright
 
 from app.database import SessionLocal
 from app.main import SESSION_SECRET, hash_password, hash_secret, issue_api_token
-from app.models import AppSetting, Puzzle, PuzzleGuestLink, PuzzleSeries, PuzzleSeriesEntry, PuzzleThumbnail, User
+from app.models import AppSetting, Puzzle, PuzzleCollection, PuzzleGuestLink, PuzzleSeries, PuzzleSeriesEntry, PuzzleThumbnail, User
 from app.schema_migrations import upgrade_database
 from app.social_previews import CARD_SIZE, SocialPreview, puzzle_artwork, render_card
 
@@ -103,6 +103,14 @@ with SessionLocal() as db:
     db.add_all([
         PuzzleSeriesEntry(series_id="landscapes", puzzle_id="scenic", position=1),
         PuzzleSeriesEntry(series_id="landscapes", puzzle_id="locked", position=2),
+        PuzzleCollection(id="public-collection", title="Lakes & Trails", description="An outdoor playlist.",
+                         visibility="public", created_by_id=owner.id),
+        PuzzleCollection(id="private-collection", title="Secret collection", description="Secret description",
+                         visibility="restricted", created_by_id=owner.id),
+        PuzzleGuestLink(id="public-invitation", puzzle_id="scenic", token_hash=hash_secret("public-test-invite"),
+                        created_by_id=owner.id),
+        PuzzleGuestLink(id="password-invite", puzzle_id="password", token_hash=hash_secret("password-test-invite"),
+                        created_by_id=owner.id),
         PuzzleGuestLink(id="invitation", puzzle_id="legacy", token_hash=hash_secret("test-invitation"),
                         created_by_id=owner.id),
     ])
@@ -118,6 +126,7 @@ Image.new("RGB", (200, 200), "#ff3333").save(cover, "WEBP", lossless=True)
 with SessionLocal() as db:
     db.add_all([PuzzleThumbnail(puzzle_id="scenic", image=cover.getvalue()),
                 PuzzleThumbnail(puzzle_id="example-jigsaw", image=cover.getvalue())])
+    db.get(PuzzleCollection, "public-collection").cover_image = cover.getvalue()
     db.commit()
 with Image.open(BytesIO(render_card(SocialPreview(title, "Maze", origin, artwork)))) as rendered:
     assert rendered.size == CARD_SIZE
@@ -196,6 +205,24 @@ try:
         assert invite.ok and "og:url" not in invite.text()
         assert f'property="og:image" content="{origin}/games/static/brand/puzzary-512.png"' in invite.text()
         assert 'property="og:title" content="Puzzary"' in invite.text()
+
+        telegram = {"User-Agent": "TelegramBot (like TwitterBot)"}
+        shared = anonymous.get("/share/public-test-invite", headers=telegram)
+        metadata = shared.text().split("</head>", 1)[0]
+        assert shared.ok and image_url in metadata and canonical in metadata
+        assert "public-test-invite" not in metadata and "Private prompt" not in shared.text()
+        protected = anonymous.get("/share/password-test-invite", headers=telegram)
+        assert 'property="og:title" content="Puzzary"' in protected.text()
+        assert "Secret password" not in protected.text().split("</head>", 1)[0]
+        collection = anonymous.get("/collections/public-collection", headers=telegram)
+        assert collection.ok and "Lakes &amp; Trails" in collection.text() and "An outdoor playlist." in collection.text()
+        assert 'href="/games/collections/public-collection?play=1"' in collection.text()
+        collection_card = anonymous.get("/collections/public-collection/share/card.png", headers=telegram)
+        assert collection_card.ok
+        with Image.open(BytesIO(collection_card.body())) as image:
+            assert image.size == CARD_SIZE and image.getpixel((928, 315)) == (255, 51, 51)
+        assert anonymous.get("/collections/private-collection/share", headers=telegram).status == 404
+        assert anonymous.get("/collections/private-collection/share/card.png", headers=telegram).status == 404
 
         private_body = anonymous.get("/puzzles/missing/share").text()
         for puzzle_id in ("legacy", "unlisted", "private", "hidden", "draft", "scheduled", "archived", "due", "password", "locked"):
