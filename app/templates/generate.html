@@ -172,8 +172,8 @@
   {% if current_user.can_manage %}<script src="/static/admin-layout.js?v=1"></script>{% endif %}
   <script src="/static/generation-form.js?v=15"></script>
   <script src="/static/publication-schedule.js?v=2"></script>
+  {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
   {% if manual_mode %}
-    {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
     <script src="/static/manual-builder.js?v=3"></script>
   {% else %}
     <script src="/static/admin-tag-picker.js?v=3"></script>
