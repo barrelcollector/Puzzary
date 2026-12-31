@@ -2982,6 +2982,18 @@ def validate_generation_options(puzzle_type, options: dict, fields=None) -> dict
     return validated
 
 
+def puzzle_export_contract(puzzle_type) -> list[dict]:
+    options = []
+    if puzzle_type.supports_print and not puzzle_type.digital_only:
+        variants = ["blank", "current"] if puzzle_type.supports_current_print else ["blank"]
+        options.extend({"format": output, "variants": variants, "offline": False} for output in ("print", "pdf"))
+    options.extend({
+        "format": item.format, "variants": [item.variant], "label": item.label,
+        "offline": item.offline and puzzle_type.supports_offline,
+    } for item in puzzle_type.image_exports)
+    return options
+
+
 def serialize_puzzle_type_contract(puzzle_type, enabled: bool = True) -> dict:
     needs_word_bank = "word_bank" in puzzle_type.source_requirements
     return {
@@ -2999,6 +3011,7 @@ def serialize_puzzle_type_contract(puzzle_type, enabled: bool = True) -> dict:
             if supported
         ],
         "supports_print": puzzle_type.supports_print,
+        "exports": puzzle_export_contract(puzzle_type) if enabled else [],
         "supports_web_play": puzzle_type.supports_web_play,
         "supports_group_solve": puzzle_type.collaboration is not None,
         "supports_demo": demo_mode.compatible(puzzle_type),
@@ -4985,6 +4998,10 @@ def offline_puzzle_version(puzzle: Puzzle) -> str:
         "offline_hash_mode": plugin.offline_hash_mode if plugin else "exact",
         "offline_disabled": bool((puzzle.puzzle_metadata or {}).get("offline_disabled")),
     }
+    if plugin and (exports := [
+        (item.variant, item.format, item.label) for item in plugin.image_exports if item.offline
+    ]):
+        public_payload["offline_image_exports"] = exports
     if puzzle.play_version > 1:
         public_payload["play_version"] = puzzle.play_version
     return hashlib.sha256(
@@ -12870,6 +12887,8 @@ def get_offline_package(puzzle_id: str, request: Request, db: Session = Depends(
     ]
     if play_script:
         assets.append(play_script)
+    if user.can("puzzles.print") and any(item.offline for item in puzzle_type.image_exports):
+        assets.append("/static/puzzle-export.js?v=1")
     response = progress_response(puzzle, user, progress)
     return {
         "puzzle_id": puzzle.id,

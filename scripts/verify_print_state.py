@@ -20,10 +20,11 @@ os.environ["SESSION_SECRET"] = "isolated-print-state-secret"
 os.environ["UPLOAD_DIR"] = str(qa_root / "uploads")
 
 from app.database import Base, SessionLocal, engine
-from app.main import hash_password, printable_progress_state, render_puzzle_print_page
+from app.main import hash_password, printable_progress_state, puzzle_export_contract, render_puzzle_print_page
 from app.models import GroupMember, GroupSolve, Puzzle, PuzzleProgress, User
 from app.puzzles import get_puzzle_type
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 
 
 def request_for(puzzle_id: str, **query: str) -> Request:
@@ -87,6 +88,8 @@ with SessionLocal() as db:
         "auto_confirm": "yes", "seed": "print",
     }), "word_search")
     db.add(PuzzleProgress(puzzle_id=word.id, user_id=user.id, progress_payload={"found_words": ["CAT"]}))
+    minesweeper_type = get_puzzle_type("minesweeper")
+    add_puzzle(db, "print-digital", minesweeper_type.generator("", "easy", None, "print", {}), "minesweeper")
     group = GroupSolve(
         id="print-group", code="PRINTGROUP", puzzle_id=sudoku.id, host_id=user.id,
         state={"answers": {editable: "3"}, "_attribution": {"owners": {editable: {"user_id": user.id}}}},
@@ -152,6 +155,11 @@ with SessionLocal() as db:
         assert getattr(error, "status_code", None) == 403
     else:
         raise AssertionError("Unjoined user printed shared Group Solve progress")
+    assert puzzle_export_contract(replace(color_type, digital_only=True, image_exports=())) == []
+    blank_print = puzzle_export_contract(replace(color_type, supports_current_print=False, image_exports=()))
+    assert {option["format"] for option in blank_print} == {"print", "pdf"}
+    assert all(option["variants"] == ["blank"] and not option["offline"] for option in blank_print)
+
 
 base = "http://127.0.0.1:8798"
 server = subprocess.Popen(
@@ -177,8 +185,15 @@ try:
         page = context.new_page(); puzzle_response = page.goto(base + f"/puzzles/{sudoku_id}")
         assert puzzle_response.ok and page.locator(".sudoku-play").count() == 1, (puzzle_response.status, page.url, page.locator("body").inner_text()[:500])
         page.locator(f'.sudoku-play input[data-key="{editable}"]').fill("2")
-        page.locator("[data-puzzle-print-link]").click()
+        export_link = page.get_by_role("link", name="Export", exact=True)
+        assert export_link.get_attribute("data-puzzle-print-link") is not None
+        assert page.locator("[data-export-variant]").count() == 0
+        export_link.click()
         page.wait_for_url(f"**/puzzles/{sudoku_id}/print")
+        page.evaluate("window.print = () => { window.printRequested = true; }")
+        page.get_by_role("button", name="Print", exact=True).click()
+        assert page.evaluate("window.printRequested")
+        assert page.get_by_role("link", name="Download PDF").is_visible()
         with SessionLocal() as db:
             saved = db.query(PuzzleProgress).filter_by(puzzle_id=sudoku_id, user_id=user_id).one()
             assert saved.progress_payload["answers"][editable] == "2"
@@ -189,6 +204,10 @@ try:
         pdf = context.request.get(base + f"/puzzles/{sudoku_id}/print.pdf?mode=current&size=a4")
         assert pdf.ok and pdf.headers["content-type"].startswith("application/pdf")
         assert pdf.body().startswith(b"%PDF-")
+        assert page.goto(base + "/puzzles/print-digital").ok
+        assert page.get_by_role("link", name="Export", exact=True).count() == 0
+        assert page.get_by_role("button", name="Export", exact=True).count() == 0
+        assert context.request.get(base + "/puzzles/print-digital/print").status == 404
         browser.close()
 finally:
     server.terminate(); server.wait(timeout=15)

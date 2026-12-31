@@ -15,7 +15,7 @@
     } catch (_error) {
       link.removeAttribute('aria-disabled');
       link.textContent = label;
-      window.alert('Current puzzle progress could not be saved. Try printing again while connected.');
+      window.alert('Current puzzle progress could not be saved. Try opening the print preview again while connected.');
     }
   });
 })();

@@ -1,0 +1,26 @@
+{% if puzzle_type_definition and current_user.can('puzzles.print') %}
+  {% set paper_export = not offline_copy and puzzle_type_definition.supports_print and not puzzle_type_definition.digital_only %}
+  {% set images = puzzle_type_definition.image_exports | selectattr('offline') | list if offline_copy else puzzle_type_definition.image_exports %}
+  {% set print_url = '/puzzles/' ~ puzzle.id ~ '/print' ~ ('?group=' ~ (group_id | urlencode) if group_id else '') %}
+  {% if images %}
+    <button type="button" class="button-link" data-puzzle-export-open aria-haspopup="dialog"
+      aria-controls="puzzle-export-dialog" hidden>Export</button>
+    {% if paper_export %}<noscript><a class="button-link" href="{{ print_url }}">Export</a></noscript>{% endif %}
+    <dialog class="panel user-create-dialog" id="puzzle-export-dialog" aria-labelledby="puzzle-export-title"
+      data-puzzle-id="{{ puzzle.id }}">
+      <h2 id="puzzle-export-title">Export puzzle</h2>
+      {% if paper_export %}
+        <p><a class="button-link" data-puzzle-print-link href="{{ print_url }}">Print or download PDF</a></p>
+        <p class="muted">Preview the puzzle and choose paper size and margins.</p>
+      {% endif %}
+      {% for item in images %}
+        <p><button type="button" class="ghost-button" data-export-variant="{{ item.variant }}"
+          data-export-format="{{ item.format }}" disabled>{{ item.label }} ({{ item.format | upper }})</button></p>
+      {% endfor %}
+      <p data-export-status role="status" aria-live="polite"></p>
+      <form method="dialog"><button type="submit" class="ghost-button">Close</button></form>
+    </dialog>
+  {% elif paper_export %}
+    <a class="button-link" data-puzzle-print-link href="{{ print_url }}">Export</a>
+  {% endif %}
+{% endif %}

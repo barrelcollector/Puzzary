@@ -13,9 +13,7 @@
     {% if public_share_url %}
       <a class="ghost-link" href="{{ public_share_url }}">Share preview</a>
     {% endif %}
-    {% if puzzle_type_definition and puzzle_type_definition.supports_print and not puzzle_type_definition.digital_only %}
-      <a class="button-link" data-puzzle-print-link href="/puzzles/{{ puzzle.id }}/print{% if group_id %}?group={{ group_id | urlencode }}{% endif %}">Print</a>
-    {% endif %}
+    {% include "puzzle_export.html" %}
     {% endif %}
     <code>{{ puzzle.id }}</code>
     <button type="button" class="ghost-button compact-button puzzle-focus-toggle" data-puzzle-focus-toggle aria-pressed="false" hidden>Focus mode</button>
@@ -215,6 +213,7 @@
 <script src="/static/puzzle-actions.js?v=5"></script>
 <script src="/static/puzzle-focus.js?v=1"></script>
 {% if offline_eligible %}<script src="/static/offline-puzzles.js?v=3"></script>{% endif %}
+{% if current_user.can('puzzles.print') and puzzle_type_definition and puzzle_type_definition.image_exports %}<script src="/static/puzzle-export.js?v=1"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
-{% if puzzle_type_definition and puzzle_type_definition.supports_current_print %}<script src="/static/puzzle-print.js?v=1"></script>{% endif %}
+{% if puzzle_type_definition and puzzle_type_definition.supports_current_print %}<script src="/static/puzzle-print.js?v=2"></script>{% endif %}
 {% endblock %}
