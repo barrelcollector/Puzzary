@@ -38,6 +38,7 @@ PHOTO_PATTERN = re.compile(r"uploads/([1-9]\d{0,18})\.(png|jpg|jpeg|webp)")
 PHOTO_LIMIT = 10 * CHUNK
 ROW_LIMIT = 48 * CHUNK
 TRANSIENT_TABLES = {
+    "demo_sessions", "demo_start_windows",
     "password_recovery_tokens", "native_auth_challenges", "oidc_auth_attempts", "push_deliveries", "push_subscriptions",
 }
 OWN_SETTINGS = {SETTINGS_KEY, RESULT_KEY}

@@ -12,6 +12,13 @@
     <p class="notice">First-time administrator setup is waiting. Open the one-time setup link created during deployment before signing in.</p>
     {% endif %}
 
+    {% if demo_available %}
+    <form method="post" action="/demo/start">
+      <input type="hidden" name="csrf" value="{{ demo_csrf }}">
+      <button type="submit" class="ghost-button">Try Demo</button>
+    </form>
+    {% endif %}
+
     {% if oidc_providers %}
     <div class="oidc-login-options" aria-label="Single sign-on options">
       {% for provider in oidc_providers %}

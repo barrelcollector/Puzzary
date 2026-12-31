@@ -260,8 +260,12 @@ try:
 
         modules = request.get("/setup?step=modules")
         assert modules.ok and "Puzzle modules and content" in modules.text()
+        assert 'name="demo_enabled"' in modules.text()
         csrf = form_token(modules.text())
-        review_redirect = request.post("/setup/modules", form={"csrf_token": csrf}, max_redirects=0)
+        review_redirect = request.post("/setup/modules", form={
+            "csrf_token": csrf, "demo_config_form": "true", "demo_enabled": "true",
+        }, max_redirects=0)
+        assert "Try Demo" not in request.get("/login").text()
         assert review_redirect.status == 303 and "step=review" in review_redirect.headers["location"]
 
         review = request.get("/setup?step=review")
@@ -276,6 +280,7 @@ try:
         browser = playwright.chromium.launch(headless=True)
         mobile = browser.new_page(viewport={"width": 390, "height": 844})
         mobile.goto(BASE + "/login")
+        expect(mobile.get_by_role("button", name="Try Demo")).to_be_visible()
         mobile.locator('[name="username"]').fill("admin")
         mobile.locator('[name="password"]').fill("Wizard-admin-2026!")
         mobile.get_by_role("button", name="Log in").click()

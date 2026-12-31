@@ -103,6 +103,7 @@ class PuzzleType:
     revision_serializer: Callable[[dict], dict] | None = None
     revision_compatible: Callable[[dict, dict], bool] | None = None
     revision_diff: Callable[[dict, dict], list[str]] | None = None
+    supports_demo: bool = False
 
 
 def fallback_preview(kind: str, label: str) -> dict:

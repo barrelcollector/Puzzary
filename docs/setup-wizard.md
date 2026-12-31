@@ -24,8 +24,8 @@ file after use. The wizard never creates or replaces the initial administrator.
 - **Registration:** configures optional public registration, safe default role,
   optional email verification, encrypted SMTP credentials, and a test email.
 - **Modules:** reports installed and loaded puzzle packages and links to the
-  first-class module management page. Puzzle implementations remain outside
-  core.
+  module management page. This step also offers the optional [Demo Mode](demo-mode.md)
+  switch. Demo puzzle selection and limits are managed in Server Settings.
 - **Review:** repeats readiness checks, summarizes the choices, and marks setup
   complete.
 
