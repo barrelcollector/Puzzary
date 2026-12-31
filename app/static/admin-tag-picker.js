@@ -86,6 +86,7 @@
       const params = new URLSearchParams({q: search.value.trim(), page: String(nextPage), limit: "20"});
       results.setAttribute("aria-busy", "true");
       try {
+        if (root.dataset.tagPurpose) params.set("purpose", root.dataset.tagPurpose);
         const response = await fetch(`/api/admin/tags?${params}`, {signal: request.signal, headers: {Accept: "application/json"}});
         if (!response.ok) throw new Error("Tag search failed");
         const payload = await response.json();

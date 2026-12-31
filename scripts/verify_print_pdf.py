@@ -27,7 +27,7 @@ def main():
                 assert puzzle is not None, f"No {kind} available for verification"
                 for size in ("a4", "letter", "zebra", "4x6"):
                     request = Request({"type": "http", "method": "GET", "path": "/",
-                                       "query_string": f"size={size}".encode(), "headers": []})
+                                       "query_string": f"size={size}".encode(), "headers": [], "session": {}})
                     response = render_puzzle_print_page(puzzle.id, request, db, None, False, pdf_mode=True)
                     html = response.body.decode()
                     layout = response.context["print_layout"]

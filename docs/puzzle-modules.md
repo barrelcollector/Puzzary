@@ -405,6 +405,27 @@ group's `actions` route with the current revision, puzzle ID, a unique action
 ID, and the history row's `target_revision`. The server constructs the inverse
 patch and applies the session's authorization and conflict rules.
 
+## Puzzle export
+
+Core uses the module's print flags to show Print and PDF under **Export**.
+`supports_current_print` enables the current-state variant alongside the blank
+sheet. Existing print routes and automation keep their current URLs.
+
+Modules can declare `image_exports` as a tuple of `ImageExport` values from
+`app.puzzles`. Each value supplies a stable `variant`, a user-facing `label`,
+a `format` of `png` or `jpeg`, and an `offline` flag. The puzzle-type API
+reports the formats and variants under `exports`.
+
+The module's play script registers each variant with
+`window.PuzzaryExport?.register(variant, { unavailableReason, render })`.
+Return an empty string from `unavailableReason()` when the image can be
+exported, or a short explanation if the player needs to complete a step.
+`render(mimeType)` returns a Blob, or a promise for one, from the authorized
+play state. Call `window.PuzzaryExport?.refresh()` when availability changes.
+Core provides the accessible menu and download. Use the player-safe artwork
+at its intrinsic aspect ratio. For offline exports, use only play state and
+assets included in the existing offline package.
+
 ## Print Support
 
 Modules can provide `app/templates/puzzle_print/{slug}.html` for custom print rendering without editing the central print dispatcher. It receives `puzzle`, `print_payload`, `print_layout`, `print_mode`, and the authorized `print_progress` snapshot; include necessary module CSS in the fragment so immutable issue snapshots preserve it. The snapshot never includes solution data or Group Solve attribution bookkeeping.

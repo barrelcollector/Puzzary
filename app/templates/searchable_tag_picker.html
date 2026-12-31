@@ -1,0 +1,14 @@
+{% macro searchable_tag_picker(field_name, selected_tags, legend_text, purpose='') %}
+  <fieldset class="admin-tag-picker" data-tag-picker data-tag-field="{{ field_name }}"{% if purpose %} data-tag-purpose="{{ purpose }}"{% endif %}>
+    <legend>{{ legend_text }}</legend>
+    <div class="tag-chip-list" data-tag-chips>
+      {% for tag in selected_tags %}<span class="tag-chip" data-tag-id="{{ tag.id }}"><input type="hidden" name="{{ field_name }}" value="{{ tag.id }}"><span>{{ tag.label }}</span><button type="button" class="tag-chip-remove" data-remove-tag aria-label="Remove {{ tag.label }}">×</button></span>{% else %}<small data-empty-tags>No tags assigned.</small>{% endfor %}
+    </div>
+    <button type="button" class="ghost-button" data-open-tag-picker>Add Tag</button>
+    <div class="tag-picker-popover" data-tag-popover hidden>
+      <label>Search tags<input type="search" data-tag-search autocomplete="off" placeholder="Type or tag name"></label>
+      <div class="tag-picker-results" data-tag-results role="listbox"></div>
+      <div class="action-row"><button type="button" class="ghost-button" data-more-tags hidden>More</button><button type="button" class="ghost-button" data-close-tag-picker>Done</button></div>
+    </div>
+  </fieldset>
+{% endmacro %}

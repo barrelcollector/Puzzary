@@ -1,33 +1,57 @@
 {% extends "base.html" %}
+{% from "searchable_tag_picker.html" import searchable_tag_picker %}
 {% block title %}Generate Puzzle - Puzzary{% endblock %}
 {% block content %}
+{% if current_user.can_manage %}
+<section class="admin-shell admin-layout-{{ admin_layout }}" data-admin-layout="{{ admin_layout }}">
+  {% include "admin_nav.html" %}
+  <div class="admin-main">
+{% endif %}
 <section class="puzzle-head">
   <div>
-    <h1>Generate Puzzle</h1>
-    <p class="muted">Choose a puzzle type, source, options, then review before creating it.</p>
+    <h1>Create Puzzle</h1>
+    <p class="muted">{% if manual_mode %}Use the module's puzzle builder or enter advanced raw payloads.{% elif manual_available %}Generate a puzzle using its module's guided setup, or switch to Advanced / Manual creation when you need direct authoring control.{% else %}Choose a puzzle type, source, and options before generating.{% endif %}</p>
   </div>
-  <a class="button-link" href="/library">Back to Library</a>
+  {% if not current_user.can_manage and current_user.can('library.view') %}<a class="button-link" href="/library">Back to Library</a>{% endif %}
 </section>
-
+{% if request.query_params.get("message") %}<p class="notice" role="status">{{ request.query_params.get("message") }}</p>{% endif %}
+{% if manual_form_error %}<p class="notice danger" role="alert">{{ manual_form_error }}</p>{% endif %}
+{% if generate_available and manual_available %}
+<nav class="creation-mode-switch narrow-panel" aria-label="Puzzle creation mode">
+  <a class="{{ 'ghost-button' if manual_mode else 'button-link' }}" href="{{ generate_url }}"{% if not manual_mode %} aria-current="page"{% endif %} data-creation-mode-link data-creation-mode="generate">Generate</a>
+  <a class="{{ 'button-link' if manual_mode else 'ghost-button' }}" href="{{ manual_url }}"{% if manual_mode %} aria-current="page"{% endif %} data-creation-mode-link data-creation-mode="manual">Advanced / Manual</a>
+</nav>
+{% endif %}
 <script type="application/json" id="generation-schemas">{{ generation_schemas | tojson }}</script>
-<form class="panel narrow-panel generation-form generation-wizard" method="post" action="/web/puzzles/generate" data-generation-form data-generation-wizard data-web-form>
+{% if not puzzle_types %}
+  <p class="notice">No enabled puzzle modules are available for this creation mode.</p>
+{% elif manual_mode %}
+  {% set is_edit = false %}
+  {% set is_draft = true %}
+  {% set manual_meta = {} %}
+  {% include "manual_puzzle_form.html" %}
+{% else %}
+<form class="panel narrow-panel generation-form generation-wizard" method="post" action="/web/puzzles/generate" data-generation-form data-generation-wizard data-creation-form data-can-publish="{{ 'true' if can_owned(current_user,'puzzles','publish',current_user.id) else 'false' }}" {% if manual_available %}data-manual-mode-url="/generate?mode=manual"{% endif %} data-web-form>
   <div class="wizard-steps" aria-label="Generate puzzle steps">
     <span class="active" data-step-indicator="0">Type</span>
     <span data-step-indicator="1">Source</span>
     <span data-step-indicator="2">Options</span>
-    <span data-step-indicator="3">Review</span>
+    <span data-step-indicator="3">Publish</span>
+    <span data-step-indicator="4">Review</span>
   </div>
 
   <section class="wizard-panel" data-wizard-step>
     <h2>Choose Puzzle Type</h2>
+    <p class="muted">The selected module decides what setup fields appear next.</p>
     <label>
-      Type
+      Puzzle type
       <select name="puzzle_type" data-puzzle-type>
         {% for puzzle_type in puzzle_types %}
-          <option value="{{ puzzle_type.slug }}">{{ puzzle_type.label }}</option>
+          <option value="{{ puzzle_type.slug }}" {% if requested_puzzle_type == puzzle_type.slug %}selected{% endif %}>{{ puzzle_type.label }}</option>
         {% endfor %}
       </select>
     </label>
+    <p class="notice is-hidden" data-creation-mode-note></p>
   </section>
 
   <section class="wizard-panel is-hidden" data-wizard-step>
@@ -49,6 +73,10 @@
       Puzzle theme
       <input name="theme" value="general" placeholder="General">
     </label>
+    <div data-source-group="word_bank">
+      {{ searchable_tag_picker('excluded_tag_ids', [], 'Exclude words with tags', 'generation') }}
+      <p class="muted">Archived and banned words are always skipped.</p>
+    </div>
   </section>
 
   <section class="wizard-panel is-hidden" data-wizard-step>
@@ -72,19 +100,54 @@
         <option value="true">Allow complete offline play</option>
         <option value="false">Disable offline play for this puzzle</option>
       </select>
-      <small class="muted">When supported by the module, allowing offline play downloads the verification or game data needed to play and check without the server.</small>
+      <small class="muted">Supported modules download the verification or game data needed for offline play. Disable this for sensitive puzzles.</small>
     </label>
     <div data-generation-fields></div>
     {% if can_owned(current_user,'puzzles','publish',current_user.id) and can_owned(current_user,'puzzles','schedule',current_user.id) %}<label>
       Do not publish until
       <input type="datetime-local" name="publish_at" data-publish-at-input data-timezone="{{ puzzary_timezone }}">
       <small class="muted">Optional. Leave blank to publish immediately. Timezone: {{ puzzary_timezone }}.</small>
-      <span class="muted" data-publish-at-preview>Publishes immediately.</span>
+      <span class="muted" data-publish-at-preview></span>
     </label>{% endif %}
     {% if can_owned(current_user,'puzzles','schedule',current_user.id) %}
       {% with archive_value=default_auto_archive_value() %}
         {% include "auto_archive_field.html" %}
       {% endwith %}
+    {% endif %}
+  </section>
+
+  <section class="wizard-panel is-hidden" data-wizard-step>
+    <h2>Organize & Publish</h2>
+    <label>
+      Completion message
+      <textarea name="completion_message" rows="2" maxlength="500" data-completion-message-input placeholder="Use the default completion message"></textarea>
+      <small class="muted">Optional plain-text message shown after completion.</small>
+    </label>
+    <div class="notice" data-completion-message-preview><strong>Completion preview:</strong> <span data-completion-message-preview-text>Nice solve.</span></div>
+    <label>
+      Visibility
+      <select name="visibility">
+        <option value="public">Public: discoverable in the library</option>
+        <option value="unlisted">Unlisted: signed-in direct link only</option>
+      </select>
+      <small class="muted">Unlisted puzzles are excluded from search, latest, publishing, and the public Group Solve lobby.</small>
+    </label>
+    <label>
+      Puzzle access password
+      <input name="access_password" type="password" maxlength="128" autocomplete="new-password" placeholder="Optional puzzle password">
+      <small class="muted">Use 10+ characters with upper/lowercase and a number. This is separate from account passwords.</small>
+    </label>
+    {% if can_set_metadata %}
+      <label>
+        Category
+        <select name="category_id">
+          <option value="0">Use source category</option>
+          {% for category in categories %}
+            <option value="{{ category.id }}">{{ category.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {{ searchable_tag_picker('tag_ids', [], 'Tags') }}
     {% endif %}
   </section>
 
@@ -96,11 +159,24 @@
   <div class="wizard-actions">
     <button type="button" class="ghost-button" data-wizard-back>Back</button>
     <button type="button" data-wizard-next>Next</button>
-    <button type="submit" data-wizard-submit>Generate</button>
+    <button type="submit" data-wizard-submit>Generate Puzzle</button>
   </div>
 </form>
+{% endif %}
+{% if current_user.can_manage %}
+  </div>
+</section>
+{% endif %}
 {% endblock %}
 {% block scripts %}
-  <script src="/static/generation-form.js?v=10"></script>
+  {% if current_user.can_manage %}<script src="/static/admin-layout.js?v=1"></script>{% endif %}
+  <script src="/static/generation-form.js?v=15"></script>
   <script src="/static/publication-schedule.js?v=2"></script>
+  {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
+  {% if manual_mode %}
+    <script src="/static/manual-builder.js?v=3"></script>
+  {% else %}
+    <script src="/static/admin-tag-picker.js?v=3"></script>
+  {% endif %}
+  <script src="/static/completion-message.js?v=1"></script>
 {% endblock %}

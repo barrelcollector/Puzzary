@@ -61,8 +61,9 @@ with SessionLocal() as db:
                permission_overrides={},roles=[roles[role]],password_hash=hash_password('isolated-password'))
         db.add(u); db.flush(); ids[name]=u.id
     for name, permission in [('Generate only', 'puzzles.generate'), ('Create only', 'puzzles.create')]:
+        creation_role = PermissionRole(name=f"{name} custom role", permissions=[permission])
         u=User(display_name=name,is_active=True,permissions_initialized=True,
-               permission_overrides={permission:True},roles=[roles['Player']],password_hash=hash_password('isolated-password'))
+               permission_overrides={},roles=[roles['Player'], creation_role],password_hash=hash_password('isolated-password'))
         db.add(u); db.flush(); ids[name]=u.id
     publisher=db.get(User,ids['Publisher'])
     publisher.api_token_hash=hash_secret('isolated-permission-token')
@@ -99,12 +100,47 @@ try:
         assert player.request.get(base+'/generate').status==403
         assert player.request.post(base+'/api/puzzles/generate',data={'puzzle_type':'takuzu'}).status==403
         generate_only,create_only=contexts['Generate only'],contexts['Create only']
-        assert generate_only.request.get(base+'/admin/generate').ok
-        assert generate_only.request.get(base+'/admin/generate?mode=manual').status==403
-        assert create_only.request.get(base+'/admin/generate').status==403
-        assert create_only.request.get(base+'/admin/generate?mode=manual').ok
-        legacy_manual=create_only.request.get(base+'/admin/puzzles/manual',max_redirects=0)
-        assert legacy_manual.status==303 and legacy_manual.headers['location']=='/admin/generate?mode=manual'
+        for context in (admin, publisher, generate_only, create_only):
+            canonical = context.request.get(base+'/generate')
+            legacy = context.request.get(base+'/admin/generate')
+            assert canonical.ok and legacy.ok and legacy.url == canonical.url
+            start = '<script type="application/json" id="generation-schemas">'
+            canonical_form = canonical.text().split(start, 1)[1].split('</form>', 1)[0]
+            legacy_form = legacy.text().split(start, 1)[1].split('</form>', 1)[0]
+            assert canonical_form == legacy_form
+        for path in ('/generate?mode=manual', '/admin/generate?mode=manual'):
+            assert generate_only.request.get(base+path).status == 403
+            assert create_only.request.get(base+path).ok
+        assert create_only.request.get(base+'/generate?mode=generate').status == 403
+        legacy_manual = create_only.request.get(base+'/admin/puzzles/manual', max_redirects=0)
+        assert legacy_manual.status == 303 and legacy_manual.headers['location'] == '/generate?mode=manual'
+        standard = generate_only.request.get(base+'/generate').text()
+        manual = create_only.request.get(base+'/generate').text()
+        assert 'action="/web/puzzles/generate"' in standard
+        assert 'Advanced / Manual' not in standard
+        assert 'name="publish_at"' not in standard and 'name="category_id"' not in standard
+        assert 'action="/web/puzzles/manual"' in manual
+        assert 'value="false">Publish' not in manual
+        for path in ('/web/puzzles/generate', '/admin/generate?mode=manual'):
+            assert post(create_only, path, {'puzzle_type': 'takuzu'}).status == 403
+        for path in ('/web/puzzles/manual', '/admin/puzzles/manual'):
+            assert post(generate_only, path, {'puzzle_type': 'takuzu'}).status == 403
+            assert post(player, path, {'puzzle_type': 'takuzu'}).status == 403
+        assert create_only.request.post(base+'/api/puzzles/generate', data={'puzzle_type':'takuzu'}).status == 403
+        assert generate_only.request.post(base+'/api/puzzles/manual', data={
+            'puzzle_type':'takuzu', 'title':'Unauthorized attempt',
+        }).status == 403
+        assert post(create_only, '/web/puzzles/manual', {
+            'puzzle_type':'takuzu', 'title':'Unauthorized publication', 'draft':'false',
+        }).status == 403
+        assert post(generate_only, '/web/puzzles/generate', {'puzzle_type':'takuzu','tag_ids':'1'}).status == 403
+        assert post(generate_only, '/web/puzzles/generate', {'puzzle_type':'takuzu','publish_at':'2099-01-01T12:00'}).status == 403
+        assert generate_only.request.get(base+'/api/admin/tags?purpose=generation').ok
+        assert generate_only.request.get(base+'/api/admin/tags').status == 403
+        result = post(generate_only, '/web/puzzles/generate', {'puzzle_type':'takuzu'})
+        assert result.status == 303 and 'Puzzle+generated' in result.headers['location'], result.text()
+        result = post(create_only, '/web/puzzles/manual', {'puzzle_type':'takuzu','title':'Custom draft'})
+        assert result.status == 303 and 'Manual+puzzle+saved' in result.headers['location'], result.text()
         assert player.request.get(base+'/admin/users').status==403
         assert post(player,f'/admin/users/{ids["Player"]}/permissions',{'roles':'1'}).status==403
         assert post(manager,'/admin/users',{'display_name':'Escalation','is_admin':'on'}).status==403

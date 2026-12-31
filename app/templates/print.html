@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Print {{ puzzle.title }} - Puzzary{% endblock %}
+{% block title %}Export {{ puzzle.title }} - Puzzary{% endblock %}
 {% block content %}
 <style>
   .print-sheet {
@@ -17,8 +17,8 @@
   }
 </style>
 {% if show_print_toolbar %}
-  <section class="print-toolbar">
-    <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Back to puzzle</a>
+  <section class="print-toolbar" aria-label="Print and PDF export settings">
+    <a class="ghost-link" href="/puzzles/{{ puzzle.id }}{% if request.query_params.get('group') %}?group={{ request.query_params.get('group') | urlencode }}{% endif %}">Back to puzzle</a>
     <form class="print-size-form" method="get">
       {% if request.query_params.get('group') %}<input type="hidden" name="group" value="{{ request.query_params.get('group') }}">{% endif %}
       <label>

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import importlib
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,14 @@ class PrintLayout:
         data = asdict(self)
         data["notes"] = list(self.notes)
         return data
+
+
+@dataclass(frozen=True)
+class ImageExport:
+    variant: str
+    label: str
+    format: Literal["png", "jpeg"] = "png"
+    offline: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +113,7 @@ class PuzzleType:
     revision_compatible: Callable[[dict, dict], bool] | None = None
     revision_diff: Callable[[dict, dict], list[str]] | None = None
     supports_demo: bool = False
+    image_exports: tuple[ImageExport, ...] = ()
 
 
 def fallback_preview(kind: str, label: str) -> dict:
@@ -139,6 +149,20 @@ def register_puzzle_type(puzzle_type: PuzzleType) -> PuzzleType:
             raise ValueError("offline solution parts require solution-hash validation")
         if puzzle_type.offline_hash_mode not in {"exact", "filled_cells"}:
             raise ValueError("offline hash mode must be exact or filled_cells")
+    if puzzle_type.image_exports and (not puzzle_type.supports_web_play or not puzzle_type.play_script):
+        raise ValueError("image exports require a web play script")
+    export_variants = set()
+    for item in puzzle_type.image_exports:
+        if not isinstance(item, ImageExport) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", item.variant):
+            raise ValueError("image exports require a stable variant identifier")
+        if item.format not in {"png", "jpeg"} or not item.label.strip():
+            raise ValueError("image exports require a PNG or JPEG format and a label")
+        if item.offline and not puzzle_type.supports_offline:
+            raise ValueError("offline image exports require offline play support")
+        key = (item.variant, item.format)
+        if key in export_variants:
+            raise ValueError("duplicate image export variant and format")
+        export_variants.add(key)
     if puzzle_type.slug in PUZZLE_TYPES:
         raise ValueError(f"Puzzle type already registered: {puzzle_type.slug}")
     PUZZLE_TYPES[puzzle_type.slug] = puzzle_type

@@ -4,12 +4,13 @@ Puzzary uses each installed module's print contract to create spoiler-free
 browser layouts, PDF files, and PNG images. The web interface is the primary
 place to print individual puzzles and assemble published issues.
 
-## Print a puzzle
+## Export a puzzle
 
-Open a puzzle and choose **Print**. The resulting sheet uses the module's
-instructions and layout and can include the canonical online link or QR code.
-Download PDF or PNG when those formats are enabled. Printing never exposes the
-stored solution payload.
+Open a puzzle and choose **Export**. If the module offers image downloads,
+choose **Print or download PDF** to open the paper preview. From the preview,
+choose **Print** or **Download PDF**. The sheet uses the module's instructions
+and layout and can include the canonical online link or QR code. Paper exports
+use player-safe puzzle content.
 
 Modules that support progress-aware printing offer **Blank puzzle** and
 **Current puzzle state** in the preview. Blank remains the default. Current
@@ -18,10 +19,14 @@ state when opened from Group Solve. Supported play modules flush pending edits
 before opening the preview. Modules that have not declared progress-aware
 printing clearly remain blank-only.
 
-Current-state preview and export require a server connection because Core must
-authorize and load progress without placing private progress or solutions in an
-offline print cache. Offline puzzle play remains available according to each
-module's offline contract; reconnect before printing that state.
+Paper previews and PDFs require a server connection. Core authorizes and loads
+current progress when preparing the sheet.
+
+After completing a Color puzzle, choose **Export → Download artwork (PNG)**.
+The image includes your fills, outlines, and selected background at the
+artwork's dimensions. This also works when revisiting saved completed artwork,
+during an authorized completed Group Solve, or from a downloaded offline copy.
+The standalone PNG omits print margins, instructions, and play controls.
 
 ## Publish an issue
 

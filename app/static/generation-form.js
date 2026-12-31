@@ -217,7 +217,8 @@
     addSummary(summary, "Category", selectedText(form.querySelector('select[name="category_id"]')));
     addSummary(summary, "Tags", checkedLabels(form, "tag_ids").join(", "));
     addSummary(summary, "Excluded word tags", checkedLabels(form, "excluded_tag_ids").join(", "));
-    addSummary(summary, "Publication", selectedText(form.querySelector('input[name="publish_at"]')) || "Immediately");
+    addSummary(summary, "Publication", selectedText(form.querySelector('input[name="publish_at"]'))
+      || (form.dataset.canPublish === "true" ? "Immediately" : "Save as draft"));
     addSummary(summary, "Auto-archive", selectedText(form.querySelector('input[name="auto_archive_at"]')) || "No automatic archive");
   }
 
@@ -268,7 +269,7 @@
       creationNote.classList.toggle("is-hidden", supportsGenerator);
       creationNote.textContent = supportsGenerator
         ? ""
-        : `${schema.label || "This puzzle type"} uses Advanced / Manual creation. Opening its module editor…`;
+        : `${schema.label || "This puzzle type"} uses Advanced / Manual creation.`;
     }
     const nextButton = form.querySelector("[data-wizard-next]");
     const submitButton = form.querySelector("[data-wizard-submit]");
@@ -319,7 +320,7 @@
 
   function openManualOnlyType(form, typeSelect, previousType) {
     const schema = schemas[typeSelect.value] || {};
-    if (schema.supports_generator !== false || !schema.supports_manual_editor) return false;
+    if (schema.supports_generator !== false) return false;
     const target = manualModeUrl(form, typeSelect.value);
     if (!target) return false;
     const hasUnsavedWork = form.dataset.creationDirty === "true";
@@ -474,10 +475,13 @@
   function updateCreationModeLinks() {
     const puzzleType = selectedCreationType();
     creationModeLinks.forEach((link) => {
-      const suffix = puzzleType ? `puzzle_type=${encodeURIComponent(puzzleType)}` : "";
-      link.href = link.dataset.creationMode === "manual"
-        ? `/admin/generate?mode=manual${suffix ? `&${suffix}` : ""}`
-        : `/admin/generate${suffix ? `?${suffix}` : ""}`;
+      const params = new URLSearchParams();
+      const manual = link.dataset.creationMode === "manual";
+      if (manual) params.set("mode", "manual");
+      if (puzzleType && (manual || schemas[puzzleType]?.supports_generator !== false)) {
+        params.set("puzzle_type", puzzleType);
+      }
+      link.href = params.size ? "/generate?" + params : "/generate";
     });
   }
   if (creationForm) {

@@ -3,7 +3,10 @@
 {% block content %}
 <section class="puzzle-head">
   <div><h1>{{ puzzle.title }}</h1><p class="muted">Offline copy · {{ puzzle.puzzle_type }}</p></div>
-  <a class="ghost-link" href="/offline">Offline puzzles</a>
+  <div class="puzzle-head-actions">
+    {% include "puzzle_export.html" %}
+    <a class="ghost-link" href="/offline">Offline puzzles</a>
+  </div>
 </section>
 <p class="notice" data-offline-status role="status" aria-live="polite">You can play and check this puzzle without a connection. Progress is stored on this device; completion is recorded on your account after synchronization.</p>
 <div id="puzzle-play-context" data-puzzle="{{ puzzle.id }}" data-group="false" hidden></div>
@@ -16,5 +19,6 @@
 <script>document.body.dataset.offlinePuzzleId = {{ puzzle.id | tojson }};</script>
 <script src="/static/puzzle-actions.js?v=5"></script>
 <script src="/static/offline-puzzles.js?v=3"></script>
+{% if current_user.can('puzzles.print') and puzzle_type_definition and puzzle_type_definition.image_exports | selectattr('offline') | list %}<script src="/static/puzzle-export.js?v=1"></script>{% endif %}
 {% if puzzle_type_definition and puzzle_type_definition.play_script %}<script src="{{ puzzle_type_definition.play_script if puzzle_type_definition.play_script.startswith('/') else '/static/' ~ puzzle_type_definition.play_script }}"></script>{% endif %}
 {% endblock %}
