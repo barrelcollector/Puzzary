@@ -258,6 +258,8 @@ def authorize_request(request, db, user, administrative=False):
         return
     if path == '/admin/backups' or path.startswith('/admin/backups/'):
         require(user, 'settings.manage'); require(user, 'roles.manage'); return
+    if path == '/admin/settings/demo':
+        require(user, 'settings.manage'); return
     if path.startswith('/admin/settings'):
         if not (user.can('settings.manage') or user.can('plugins.manage')):
             raise HTTPException(403,'Server or plugin management permission required')

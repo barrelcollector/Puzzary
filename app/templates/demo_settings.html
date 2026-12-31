@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Demo Mode settings - {{ instance_name }}{% endblock %}
+{% block content %}
+<section class="puzzle-head">
+  <div><h1>Demo Mode settings</h1><p class="muted">Choose the public puzzles visitors can play in temporary sessions.</p></div>
+  <a class="ghost-link" href="/admin/settings">Back to Server Settings</a>
+</section>
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+{% if error %}<p class="notice danger" role="alert">{{ error }}</p>{% endif %}
+<form class="panel narrow-panel" method="get" action="/admin/settings/demo">
+  <label>Find eligible puzzles <input type="search" name="q" value="{{ query }}" placeholder="Title or puzzle ID"></label>
+  <button type="submit" class="ghost-button">Search</button>
+</form>
+<form method="post" action="/admin/settings/demo" class="panel narrow-panel stacked-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label class="check-row"><input type="checkbox" name="enabled" value="true" {% if config.enabled %}checked{% endif %}> Enable Demo Mode</label>
+  <p class="muted">Disabling Demo Mode ends all active sessions. Visitors can start a session once you select at least one eligible puzzle.</p>
+  <label>Session lifetime (minutes) <input type="number" name="ttl_minutes" min="5" max="1440" value="{{ config.ttl_minutes }}" required></label>
+  <label>Maximum active sessions <input type="number" name="active_limit" min="1" max="1000" value="{{ config.active_limit }}" required></label>
+  <label>Starts per visitor IP per minute <input type="number" name="starts_per_minute" min="1" max="30" value="{{ config.starts_per_minute }}" required></label>
+  <label>Maximum moves per session <input type="number" name="action_limit" min="20" max="2000" value="{{ config.action_limit }}" required></label>
+  <label class="check-row"><input type="checkbox" name="account_prompt" value="true" {% if config.account_prompt %}checked{% endif %}> Show an account sign-in or registration prompt</label>
+  <fieldset>
+    <legend>Demo puzzles</legend>
+    <p class="muted">Select up to 40 published puzzles. Search results also include your current selections.</p>
+    {% for group in puzzles | groupby('puzzle_type') %}
+      <h3>{{ group.grouper | replace('_', ' ') | title }}</h3>
+      {% for item in group.list %}
+        <label class="check-row"><input type="checkbox" name="puzzle_ids" value="{{ item.id }}" {% if item.id in config.puzzle_ids %}checked{% endif %}> {{ item.title }}</label>
+      {% endfor %}
+    {% else %}
+      <p>No eligible puzzles found. Publish a standalone puzzle from a compatible installed module to add it to the demo.</p>
+    {% endfor %}
+  </fieldset>
+  <button type="submit">Save demo settings</button>
+</form>
+{% endblock %}

@@ -1057,6 +1057,26 @@ class ContentItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DemoSession(Base):
+    __tablename__ = "demo_sessions"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run: Mapped[str] = mapped_column(String(32), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    actions: Mapped[int] = mapped_column(Integer, nullable=False)
+    burst_window: Mapped[int] = mapped_column(Integer, nullable=False)
+    burst_actions: Mapped[int] = mapped_column(Integer, nullable=False)
+    progress: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class DemoStartWindow(Base):
+    __tablename__ = "demo_start_windows"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    starts: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class AppSetting(Base):
     __tablename__ = "app_settings"
 

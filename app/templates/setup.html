@@ -118,6 +118,9 @@
       <p><a class="button-link ghost-button" href="/admin/plugins">Open module management</a></p>
       <form method="post" action="{{ '/admin/setup' if revisit else '/setup' }}/modules">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="demo_config_form" value="true">
+        <label class="check-row"><input type="checkbox" name="demo_enabled" value="true" {% if demo_enabled %}checked{% endif %}> Enable Demo Mode</label>
+        <p class="muted">Optional. Choose public demo puzzles and session limits under <a href="/admin/settings/demo">Demo Mode settings</a>.</p>
         <div class="button-row"><a class="ghost-button button-link" href="{{ '/admin/setup' if revisit else '/setup' }}?step=registration">Back</a><button type="submit">Continue to review</button></div>
       </form>
 

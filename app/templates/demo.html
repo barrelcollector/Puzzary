@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Demo Mode - {{ instance_name }}{% endblock %}
+{% block content %}
+<header class="puzzle-head">
+  <div>
+    <h1>Demo Mode</h1>
+    <p class="muted">Try selected puzzles without an account. Demo progress is temporary.</p>
+    {% if session %}<p class="muted">This session expires at {{ local_datetime_label(session.expires_at) }} ({{ puzzary_timezone }}).</p>{% endif %}
+  </div>
+  {% if session %}
+    <div class="action-row">
+      {% if puzzle %}<a class="ghost-button" href="/demo">Demo library</a>{% endif %}
+      <form method="post" action="/demo/reset">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="ghost-button">Reset Demo</button>
+      </form>
+      <form method="post" action="/demo/exit">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="ghost-button">Exit Demo</button>
+      </form>
+    </div>
+  {% else %}
+    <a class="ghost-link" href="/login">Back to log in</a>
+  {% endif %}
+</header>
+
+{% if puzzle %}
+  <h2>{{ puzzle.title }}</h2>
+  <p class="muted">{{ module.label }}</p>
+  <p class="notice" id="demo-completion" role="status"{% if not completed %} hidden{% endif %}>Demo puzzle complete.</p>
+  <div id="puzzle-play-context" data-puzzle="{{ puzzle.id }}" data-group="false"
+       data-actions-url="/api/demo/puzzles/{{ puzzle.id | urlencode }}/actions?run={{ session.run }}" hidden></div>
+  <section class="puzzle-layout">
+    <div class="panel" data-demo-play
+         data-demo-progress="/api/demo/puzzles/{{ puzzle.id | urlencode }}/progress?run={{ session.run }}">
+      {% include puzzle_template %}
+    </div>
+  </section>
+  <script src="/static/demo-play.js?v=1"></script>
+  <script src="/static/puzzle-actions.js?v=6"></script>
+  <script src="{{ module.play_script if module.play_script.startswith('/') else '/static/' ~ module.play_script }}"></script>
+{% elif session %}
+  <section aria-labelledby="demo-library-title">
+    <h2 id="demo-library-title">Demo library</h2>
+    {% if puzzles %}
+      <div class="list">
+        {% for sample in puzzles %}
+          <article class="panel">
+            <h3><a href="/demo/puzzles/{{ sample.id | urlencode }}">{{ sample.title }}</a></h3>
+            <p class="muted">{{ module_labels[sample.puzzle_type] }}{% if sample.difficulty %} · {{ sample.difficulty }}{% endif %}{% if progress[sample.id].get("completed") %} · Completed in demo{% elif progress[sample.id] %} · In progress{% endif %}</p>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="notice">There are no demo puzzles available right now.</p>
+    {% endif %}
+  </section>
+{% elif puzzles %}
+  <section class="panel narrow-panel">
+    <h2>Start a demo session</h2>
+    <p>Your progress stays in this session for up to {{ config.ttl_minutes }} minutes.</p>
+    <form method="post" action="/demo/start">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">Try Demo</button>
+    </form>
+  </section>
+{% else %}
+  <p class="notice">There are no demo puzzles available right now.</p>
+{% endif %}
+
+{% if session and config.account_prompt %}
+  <section class="panel narrow-panel" aria-labelledby="demo-account-heading">
+    <h2 id="demo-account-heading">Keep future progress</h2>
+    <p>Sign in to save progress on future puzzles. Exiting the demo clears this session's progress.</p>
+    <form method="post" action="/demo/exit" class="action-row">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="ghost-button" value="signin" name="destination">Sign in</button>
+      {% if register_available %}<button type="submit" class="ghost-button" value="register" name="destination">Create account</button>{% endif %}
+    </form>
+  </section>
+{% endif %}
+{% endblock %}

@@ -139,7 +139,7 @@ from app.plugin_settings import (
     save_plugin_settings,
     validate_plugin_settings,
 )
-from app import puzzle_collections as collections
+from app import demo_mode, puzzle_collections as collections
 from app.user_activity import account_activity, progress_states
 from app.library_thumbnails import MAX_ARTWORK_BYTES, embedded_artwork, thumbnail, thumbnail_version
 from app.permissions import (
@@ -310,6 +310,7 @@ from app import completion_rewards
 app.include_router(completion_rewards.router)
 from app import offline_downloads
 app.include_router(offline_downloads.router)
+app.include_router(demo_mode.router)
 templates.env.globals['reward_csrf'] = native_auth.csrf_token
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
@@ -449,6 +450,7 @@ async def startup() -> None:
     app.state.dictionary_sync_task = asyncio.create_task(dictionary_import_source_loop())
     app.state.notification_task = asyncio.create_task(puzzle_notifications.notification_loop())
     app.state.registration_cleanup_task = asyncio.create_task(registration_cleanup_loop())
+    app.state.demo_cleanup_task = asyncio.create_task(demo_mode.cleanup_loop())
     app.state.core_update_task = asyncio.create_task(core_updates.check_loop())
     app.state.backup_task = asyncio.create_task(backup_admin.backup_loop())
 
@@ -473,6 +475,9 @@ async def shutdown() -> None:
     registration_cleanup_task = getattr(app.state, "registration_cleanup_task", None)
     if registration_cleanup_task is not None:
         registration_cleanup_task.cancel()
+    demo_cleanup_task = getattr(app.state, "demo_cleanup_task", None)
+    if demo_cleanup_task is not None:
+        demo_cleanup_task.cancel()
 
 
 def normalize_base_url(value: str) -> str:
@@ -2996,6 +3001,7 @@ def serialize_puzzle_type_contract(puzzle_type, enabled: bool = True) -> dict:
         "supports_print": puzzle_type.supports_print,
         "supports_web_play": puzzle_type.supports_web_play,
         "supports_group_solve": puzzle_type.collaboration is not None,
+        "supports_demo": demo_mode.compatible(puzzle_type),
         "supports_offline": puzzle_type.supports_offline,
         "offline_progress_fields": list(puzzle_type.offline_progress_fields),
         "offline_notes": puzzle_type.offline_notes,
@@ -5707,12 +5713,16 @@ def oidc_callback(
 def login_page(request: Request, db: Session = Depends(get_db)):
     return_to = safe_return_to(request.query_params.get("return_to", ""))
     mode = oidc_login_mode(db)
+    user = current_user(request, db)
+    demo_available = not user and demo_mode.settings(db).enabled and not setup_pending(db)
     return templates.TemplateResponse(
         request,
         "login.html",
         {
             "request": request,
-            "current_user": current_user(request, db),
+            "current_user": user,
+            "demo_available": demo_available,
+            "demo_csrf": demo_mode.csrf_token(request) if demo_available else "",
             "error": request.query_params.get("error", ""),
             "message": request.query_params.get("message", ""),
             "return_to": return_to,
@@ -6237,6 +6247,8 @@ def setup_step_submit(
     registration_smtp_from: str = Form(""),
     remove_registration_smtp_password: str = Form(""),
     test_email: str = Form(""),
+    demo_config_form: bool = Form(False),
+    demo_enabled: bool = Form(False),
     db: Session = Depends(get_db),
 ):
     revisit = request.url.path.startswith("/admin/")
@@ -6361,6 +6373,11 @@ def setup_step_submit(
             return RedirectResponse(setup_return_url(revisit, "modules"), status_code=303)
 
         if step_name == "modules":
+            if demo_config_form:
+                demo_config = demo_mode.settings(db)
+                if demo_enabled != demo_config.enabled:
+                    demo_config.enabled = demo_enabled
+                    demo_mode.save_settings(db, user, demo_config)
             advance_setup(db, "review")
             db.commit()
             return RedirectResponse(setup_return_url(revisit, "review"), status_code=303)
@@ -7152,6 +7169,7 @@ def setup_context(
         "readiness": setup_readiness(db),
         "plugins": plugins,
         "module_errors": plugins.get("errors", []),
+        "demo_enabled": demo_mode.settings(db).enabled,
         "setup_status": app_setting(db, SETUP_STATUS_KEY, "pending"),
     }
 

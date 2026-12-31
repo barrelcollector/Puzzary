@@ -1,6 +1,7 @@
 (() => {
   const context = document.getElementById('puzzle-play-context');
   if (!context || context.dataset.group === 'true') return;
+  const actionUrl = context.dataset.actionsUrl || '/api/puzzles/' + context.dataset.puzzle + '/actions';
   let adapter = null;
   let baseline = {};
   const message = text => {
@@ -27,7 +28,7 @@
         .map(key => [key,current[key] || '']));
       let response;
       try {
-        response = await fetch(`/api/puzzles/${context.dataset.puzzle}/actions`, {
+        response = await fetch(actionUrl, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({kind, target, changes}),

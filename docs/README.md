@@ -26,6 +26,7 @@ features, automation, and extension development.
   content, themes, modules, and optional sign-in providers.
 - [Public account registration](public-registration.md): optional public
   signup, email verification, role safety, abuse controls, and API support.
+- [Demo Mode](demo-mode.md): temporary guest play, puzzle selection, and quotas.
 - [Group Solve](group-solve.md): hosting, joining, guests, privacy, and realtime
   collaboration behavior.
 - [Publishing and printing](publishing-and-printing.md): puzzle sheets, PNG/PDF
