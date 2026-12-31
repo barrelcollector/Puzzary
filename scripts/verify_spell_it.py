@@ -165,6 +165,7 @@ try:
         assert wizard.locator('[name="gen_decoy_count"]').is_disabled()
         wizard.locator('[name="gen_letter_bank"]').select_option('decoy'); assert wizard.locator('[name="gen_decoy_count"]').is_enabled()
         wizard.locator('[name="gen_decoy_count"]').fill('7'); wizard.locator('[data-wizard-next]').click()
+        wizard.locator('[data-wizard-next]').click()
         assert wizard.locator('[data-generation-summary]').inner_text().find('Extra letters (Decoy bank)')>=0
         with wizard.expect_navigation(): wizard.locator('[data-wizard-submit]').click()
         wizard.wait_for_selector('.spell-slot.blank:not([disabled])')

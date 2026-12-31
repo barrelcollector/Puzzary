@@ -6977,25 +6977,75 @@ def library_thumbnail_response(request: Request, data: bytes, version: str) -> R
     return Response(data, media_type="image/webp", headers=headers)
 
 
+def puzzle_creation_url(mode: str = "", puzzle_type: str = "", **params: str) -> str:
+    if mode:
+        params["mode"] = mode
+    if puzzle_type:
+        params["puzzle_type"] = puzzle_type
+    return f"/generate?{urlencode(params)}" if params else "/generate"
+
+
+def render_puzzle_creation(
+    request: Request, db: Session, user: User, *, manual_mode: bool = False,
+    requested_type: str = "", manual_form_error: str = "",
+):
+    available = list_enabled_puzzle_types(db)
+    can_generate = user.can("puzzles.generate") and any(item.supports_generator for item in available)
+    can_create = user.can("puzzles.create")
+    manual_mode = manual_mode or (can_create and not can_generate)
+    puzzle_types = available if manual_mode or can_create else [
+        item for item in available if item.supports_generator
+    ]
+    if not manual_mode and not can_generate:
+        puzzle_types = []
+    can_set_metadata = can_owned(user, "puzzles", "metadata", user.id)
+    selected = next((item for item in puzzle_types if item.slug == requested_type), None)
+    if selected is None and not manual_mode:
+        selected = next((item for item in puzzle_types if item.supports_generator), None)
+    generate_type = selected.slug if selected and selected.supports_generator else ""
+    return templates.TemplateResponse(
+        request, "generate.html", {
+            "current_user": user,
+            "admin_layout": user.admin_layout if user.admin_layout in {"old", "new"} else "new",
+            "section": "generate",
+            "selected_puzzle": None,
+            "manual_mode": manual_mode,
+            "generate_available": can_generate,
+            "manual_available": can_create and bool(available),
+            "requested_puzzle_type": selected.slug if selected else "",
+            "generate_url": puzzle_creation_url(puzzle_type=generate_type),
+            "manual_url": puzzle_creation_url("manual", selected.slug if selected else ""),
+            "manual_form_error": manual_form_error,
+            "word_banks": word_bank_options(db) if not manual_mode else [],
+            "categories": db.scalars(select(PuzzleCategory).order_by(PuzzleCategory.name)).all()
+            if can_set_metadata and not manual_mode else [],
+            "can_set_metadata": can_set_metadata,
+            "puzzle_types": puzzle_types,
+            "generation_schemas": puzzle_type_generation_schemas(db),
+        },
+        status_code=422 if manual_form_error else 200,
+    )
+
+
 @app.get("/generate", response_class=HTMLResponse)
 def generate_page(request: Request, db: Session = Depends(get_db)):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    return templates.TemplateResponse(
-        request,
-        "generate.html",
-        {
-            "request": request,
-            "current_user": user,
-            "word_banks": word_bank_options(db),
-            "puzzle_types": list_enabled_puzzle_types(db),
-            "generation_schemas": puzzle_type_generation_schemas(db),
-        },
+    mode = request.query_params.get("mode", "")
+    requested_type = request.query_params.get("puzzle_type", "").strip()
+    requested_config = get_puzzle_type(requested_type)
+    if (
+        not mode and user.can("puzzles.create") and requested_config is not None
+        and is_puzzle_type_enabled(db, requested_type) and not requested_config.supports_generator
+    ):
+        return RedirectResponse(puzzle_creation_url("manual", requested_type), status_code=303)
+    return render_puzzle_creation(
+        request, db, user, manual_mode=mode == "manual", requested_type=requested_type,
     )
 
 
-def create_web_puzzle_record(db: Session, user: User, **values) -> PuzzleSummary:
+def create_web_puzzle_record(db: Session, user: User, **values) -> Puzzle:
     try:
         payload = PuzzleGenerateRequest(**values)
     except ValidationError as error:
@@ -7003,7 +7053,7 @@ def create_web_puzzle_record(db: Session, user: User, **values) -> PuzzleSummary
         field = str(location[0]) if location else ""
         raise WebFormError("Enter a valid value for this puzzle setting.", field=field) from error
     try:
-        return create_puzzle_record(payload, db, creator=user, notify=False)
+        return create_puzzle_record(payload, db, creator=user)
     except HTTPException as error:
         if isinstance(error, WebFormError) or error.status_code not in {400, 422}:
             raise
@@ -7021,52 +7071,91 @@ def generation_schedule(publish: str, archive: str | None) -> tuple[datetime | N
     return publish_at, archive_at
 
 
+@app.post("/admin/generate", include_in_schema=False)
 @app.post("/web/puzzles/generate")
 async def web_generate_puzzle(
     request: Request,
     puzzle_type: str = Form("word_search"),
-    theme: str = Form(""),
+    bank_id: int = Form(0),
+    bank_ids: list[int] = Form(default=[]),
     word_bank_slugs: list[str] = Form(default=[]),
+    theme: str = Form(""),
     difficulty: str = Form("easy"),
     seed: str = Form(""),
-    publish_at: str = Form(""),
+    completion_message: str = Form(""),
+    visibility: str = Form("public"),
+    access_password: str = Form(""),
+    category_id: int = Form(0),
+    tag_ids: list[int] = Form(default=[]),
+    excluded_tag_ids: list[int] = Form(default=[]),
     auto_archive_at: str | None = Form(None),
+    publish_at: str = Form(""),
     offline_allowed: bool = Form(True),
     db: Session = Depends(get_db),
 ):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    form = await request.form()
     puzzle_type_config = get_puzzle_type(puzzle_type)
-    if 'auto_archive_at' in form: require_owned(user,'puzzles','schedule',user.id)
-    if puzzle_type_config is None or not is_puzzle_type_enabled(db, puzzle_type):
+    if puzzle_type_config is None or not puzzle_type_config.supports_generator or not is_puzzle_type_enabled(db, puzzle_type):
         raise WebFormError("Choose an available puzzle type.", field="puzzle_type", status_code=400)
-    needs_word_bank = bool(puzzle_type_config and "word_bank" in puzzle_type_config.source_requirements)
-    selected_banks = word_banks_for_slugs(db, word_bank_slugs) if needs_word_bank else []
-    generation_theme = word_bank_source_theme(selected_banks, theme) if needs_word_bank else (
-        theme if (puzzle_type_config is None or puzzle_type_config.theme_mode != "none") else ""
-    )
+    needs_word_bank = "word_bank" in puzzle_type_config.source_requirements
+    selected_bank_ids = bank_ids or ([bank_id] if bank_id else [])
+    banks = []
+    if needs_word_bank:
+        banks = word_banks_for_ids(db, selected_bank_ids) if selected_bank_ids else word_banks_for_slugs(db, word_bank_slugs)
+        if not banks and not selected_bank_ids and theme:
+            banks = word_banks_for_slugs(db, [theme])
+        if not banks:
+            raise WebFormError("Choose an available word bank.", field="word_bank_slugs", status_code=404)
+    if category_id or tag_ids:
+        require_owned(user, "puzzles", "metadata", user.id)
+    if category_id and db.get(PuzzleCategory, category_id) is None:
+        raise WebFormError("Choose an available category.", field="category_id", status_code=404)
+    generation_theme = ""
+    if banks:
+        generation_theme = word_bank_source_theme(banks)
+    elif puzzle_type_config.theme_mode != "none":
+        generation_theme = slugify(theme) if theme.strip() else puzzle_type_config.label
+    form = await request.form()
+    if "auto_archive_at" in form:
+        require_owned(user, "puzzles", "schedule", user.id)
+    if publish_at.strip():
+        require_owned(user, "puzzles", "publish", user.id)
+        require_owned(user, "puzzles", "schedule", user.id)
     schedule_at, archive_at = generation_schedule(publish_at, auto_archive_at)
+    try:
+        completion_message = normalize_completion_message(completion_message)
+    except ValueError as error:
+        raise WebFormError(str(error), field="completion_message") from error
     puzzle = create_web_puzzle_record(
         db, user,
         puzzle_type=puzzle_type,
         theme=generation_theme,
-        word_bank_slugs=[bank.slug for bank in selected_banks],
+        word_bank_slugs=[bank.slug for bank in banks],
         difficulty=difficulty,
+        excluded_tag_ids=excluded_tag_ids,
         seed=seed or None,
         generation_options=generation_options_from_form(form),
+        completion_message=completion_message,
+        visibility="unlisted" if visibility == "unlisted" else "public",
+        access_password=access_password,
         publish_at=schedule_at,
         offline_allowed=offline_allowed,
     )
-    saved_puzzle = db.get(Puzzle, puzzle.id)
-    if saved_puzzle is not None:
-        if 'auto_archive_at' in form and not puzzle_is_draft(saved_puzzle):
-            saved_puzzle.auto_archive_at = archive_at
-        if puzzle_is_published(saved_puzzle):
-            puzzle_notifications.queue_puzzle_publication(db, saved_puzzle)
-        db.commit()
-    return RedirectResponse(url=f"/puzzles/{puzzle.id}", status_code=303)
+    source_category = banks[0].category_id if len(banks) == 1 else None
+    source_tags = list(banks[0].tags) if len(banks) == 1 else []
+    puzzle.category_id = category_id or source_category
+    puzzle.tags = tags_for_ids(db, tag_ids) if tag_ids else source_tags
+    if "auto_archive_at" in form and not puzzle_is_draft(puzzle):
+        puzzle.auto_archive_at = archive_at
+    if puzzle_is_published(puzzle):
+        puzzle_notifications.queue_puzzle_publication(db, puzzle)
+    db.commit()
+    location = f"/puzzles/{puzzle.id}" if can_view(user, puzzle, play=True) else puzzle_creation_url(
+        puzzle_type=puzzle_type, message="Puzzle generated.",
+    )
+    return RedirectResponse(location, status_code=303)
 
 
 @app.post("/web/users")
@@ -7308,11 +7397,11 @@ def admin_context(
         puzzle_totals = {"all": total, "live": total - archived, "archived": archived}
     else:
         puzzle_totals = {"all": puzzle_total, "live": 0, "archived": 0}
-    needs_word_banks = section in {"dashboard", "generate", "word_banks", "puzzle_edit"}
+    needs_word_banks = section in {"dashboard", "word_banks", "puzzle_edit"}
     all_word_banks = db.scalars(select(WordBank).order_by(WordBank.name)).all() if needs_word_banks else []
     word_banks = [bank for bank in all_word_banks if bank.archived_at is None]
     categories = db.scalars(select(PuzzleCategory).order_by(PuzzleCategory.name)).all() if section in {
-        "puzzles", "generate", "puzzle_edit", "word_banks", "word_bank_detail"
+        "puzzles", "puzzle_edit", "word_banks", "word_bank_detail"
     } else []
     tag_statement = select(PuzzleTag).order_by(PuzzleTag.tag_type, PuzzleTag.name)
     page_value = request.query_params.get("page", "1")[:6]
@@ -7435,7 +7524,7 @@ def admin_context(
         oidc_safe_roles = [role for role in oidc_roles if set(role.permissions or []) <= PLAYER]
         oidc_account_groups = db.scalars(select(AccountGroup).order_by(AccountGroup.name)).all()
         oidc_claim_preview = request.session.pop("oidc_claim_preview", None)
-    needs_generation = section in {"generate", "puzzle_edit"}
+    needs_generation = section == "puzzle_edit"
     issue_editor = section == "publishing" and (
         (selected_issue is not None and not selected_issue.published_at)
         or (selected_issue is None and request.query_params.get("new"))
@@ -7815,13 +7904,14 @@ def admin_archive_series(series_id: str, request: Request, restore: bool = Form(
     return RedirectResponse("/admin/series", status_code=303)
 
 
-@app.get("/admin/puzzles/manual", response_class=HTMLResponse)
+@app.get("/admin/puzzles/manual", include_in_schema=False)
 def admin_manual_puzzle_page(request: Request, db: Session = Depends(get_db)):
-    params = {"mode": "manual"}
-    requested_type = request.query_params.get("puzzle_type", "").strip()
-    if requested_type:
-        params["puzzle_type"] = requested_type
-    return RedirectResponse(url=f"/admin/generate?{urlencode(params)}", status_code=303)
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    return RedirectResponse(
+        puzzle_creation_url("manual", request.query_params.get("puzzle_type", "").strip()), status_code=303,
+    )
 
 
 @app.get("/admin/puzzles/{puzzle_id}/edit", response_class=HTMLResponse)
@@ -8059,23 +8149,17 @@ def api_remove_puzzle_thumbnail(puzzle_id: str, request: Request, db: Session = 
     return Response(status_code=204)
 
 
-@app.get("/admin/generate", response_class=HTMLResponse)
+@app.get("/admin/generate", include_in_schema=False)
 def admin_generate_page(request: Request, db: Session = Depends(get_db)):
-    requested_type = request.query_params.get("puzzle_type", "").strip()
-    requested_config = get_puzzle_type(requested_type) if requested_type else None
-    if request.query_params.get("mode") == "manual":
-        return render_admin(request, db, "puzzle_edit")
-    if (
-        requested_config is not None
-        and is_puzzle_type_enabled(db, requested_type)
-        and not requested_config.supports_generator
-        and requested_config.manual_builder is not None
-    ):
-        return RedirectResponse(
-            url=f"/admin/generate?{urlencode({'mode': 'manual', 'puzzle_type': requested_type})}",
-            status_code=303,
-        )
-    return render_admin(request, db, "generate")
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    return RedirectResponse(
+        puzzle_creation_url(
+            request.query_params.get("mode", ""), request.query_params.get("puzzle_type", "").strip(),
+        ),
+        status_code=303,
+    )
 
 
 @app.get("/admin/word-banks", response_class=HTMLResponse)
@@ -8139,8 +8223,6 @@ def admin_tag_search(
     user = require_admin_user(request, db)
     if isinstance(user, RedirectResponse):
         raise HTTPException(401, "Sign in to search tags")
-    if not (user.can("puzzles.metadata.own") or user.can("puzzles.metadata.any") or user.can("content.manage")):
-        raise HTTPException(403, "Puzzle metadata permission required")
     page = max(1, page)
     limit = max(1, min(50, limit))
     search = q.strip()[:120]
@@ -9322,8 +9404,9 @@ def admin_unlink_oidc_identity(
     )
 
 
-@app.post("/admin/puzzles/manual")
-async def admin_create_manual_puzzle(
+@app.post("/admin/puzzles/manual", include_in_schema=False)
+@app.post("/web/puzzles/manual")
+async def web_create_manual_puzzle(
     request: Request,
     puzzle_type: str = Form(...),
     title: str = Form(""),
@@ -9344,7 +9427,7 @@ async def admin_create_manual_puzzle(
     offline_allowed: bool = Form(True),
     db: Session = Depends(get_db),
 ):
-    user = require_admin_user(request, db)
+    user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
     try:
@@ -9376,8 +9459,14 @@ async def admin_create_manual_puzzle(
         db.rollback()
         if enhanced_form(request):
             raise WebFormError(str(error)) from error
-        return render_admin(request, db, "puzzle_edit", manual_form_error=str(error))
-    return RedirectResponse(url=f"/admin/puzzles/{puzzle.id}/edit?message=Manual%20puzzle%20saved.", status_code=303)
+        return render_puzzle_creation(
+            request, db, user, manual_mode=True, requested_type=puzzle_type, manual_form_error=str(error),
+        )
+    if can_owned(user, "puzzles", "edit", puzzle.created_by_id):
+        location = f"/admin/puzzles/{puzzle.id}/edit?message=Manual%20puzzle%20saved."
+    else:
+        location = puzzle_creation_url("manual", puzzle.puzzle_type, message="Manual puzzle saved.")
+    return RedirectResponse(location, status_code=303)
 
 
 @app.post("/admin/puzzles/{puzzle_id}/edit")
@@ -9812,78 +9901,6 @@ def admin_update_puzzle_metadata(
     if parsed_return.query:
         destination += f"?{parsed_return.query}"
     return RedirectResponse(url=destination, status_code=303)
-
-
-@app.post("/admin/generate")
-async def admin_generate_puzzle(
-    request: Request,
-    puzzle_type: str = Form("word_search"),
-    bank_id: int = Form(0),
-    bank_ids: list[int] = Form(default=[]),
-    theme: str = Form(""),
-    difficulty: str = Form("easy"),
-    seed: str = Form(""),
-    completion_message: str = Form(""),
-    visibility: str = Form("public"),
-    access_password: str = Form(""),
-    category_id: int = Form(0),
-    tag_ids: list[int] = Form(default=[]),
-    excluded_tag_ids: list[int] = Form(default=[]),
-    auto_archive_at: str | None = Form(None),
-    publish_at: str = Form(""),
-    offline_allowed: bool = Form(True),
-    db: Session = Depends(get_db),
-):
-    user = require_admin_user(request, db)
-    if isinstance(user, RedirectResponse):
-        return user
-    puzzle_type_config = get_puzzle_type(puzzle_type)
-    if puzzle_type_config is None or not is_puzzle_type_enabled(db, puzzle_type):
-        raise WebFormError("Choose an available puzzle type.", field="puzzle_type", status_code=400)
-    needs_word_bank = "word_bank" in puzzle_type_config.source_requirements
-    selected_bank_ids = bank_ids or ([bank_id] if bank_id else [])
-    banks = word_banks_for_ids(db, selected_bank_ids) if needs_word_bank else []
-    if needs_word_bank and not banks:
-        raise WebFormError("Choose an available word bank.", field="bank_ids", status_code=404)
-    generation_theme = ""
-    if banks:
-        generation_theme = word_bank_source_theme(banks)
-    elif puzzle_type_config.theme_mode != "none":
-        generation_theme = slugify(theme) if theme.strip() else puzzle_type_config.label
-    form = await request.form()
-    if 'auto_archive_at' in form: require_owned(user,'puzzles','schedule',user.id)
-    schedule_at, archive_at = generation_schedule(publish_at, auto_archive_at)
-    try:
-        completion_message = normalize_completion_message(completion_message)
-    except ValueError as error:
-        raise WebFormError(str(error), field="completion_message") from error
-    puzzle = create_web_puzzle_record(
-        db, user,
-        puzzle_type=puzzle_type,
-        theme=generation_theme,
-        word_bank_slugs=[bank.slug for bank in banks],
-        difficulty=difficulty,
-        excluded_tag_ids=excluded_tag_ids,
-        seed=seed or None,
-        generation_options=generation_options_from_form(form),
-        completion_message=completion_message,
-        visibility="unlisted" if visibility == "unlisted" else "public",
-        access_password=access_password,
-        publish_at=schedule_at,
-        offline_allowed=offline_allowed,
-    )
-    saved_puzzle = db.get(Puzzle, puzzle.id)
-    if saved_puzzle is not None:
-        source_category = banks[0].category_id if len(banks) == 1 else None
-        source_tags = list(banks[0].tags) if len(banks) == 1 else []
-        saved_puzzle.category_id = category_id or source_category
-        saved_puzzle.tags = tags_for_ids(db, tag_ids) if tag_ids else source_tags
-        if 'auto_archive_at' in form and not puzzle_is_draft(saved_puzzle):
-            saved_puzzle.auto_archive_at = archive_at
-        if puzzle_is_published(saved_puzzle):
-            puzzle_notifications.queue_puzzle_publication(db, saved_puzzle)
-        db.commit()
-    return RedirectResponse(url=f"/puzzles/{puzzle.id}", status_code=303)
 
 
 @app.post("/admin/word-banks")
@@ -12219,9 +12236,7 @@ def create_puzzle_record(
     payload: PuzzleGenerateRequest,
     db: Session,
     creator: User | None = None,
-    *,
-    notify: bool = True,
-) -> PuzzleSummary:
+) -> Puzzle:
     puzzle_type = get_puzzle_type(payload.puzzle_type)
     if puzzle_type is None:
         raise HTTPException(status_code=400, detail="Unsupported puzzle type")
@@ -12302,17 +12317,17 @@ def create_puzzle_record(
         })
     for index, hint_text in enumerate(generated.hints, start=1):
         db.add(PuzzleHint(puzzle_id=puzzle.id, order=index, text=hint_text))
-    if notify and not draft and schedule_at is None:
-        puzzle_notifications.queue_puzzle_publication(db, puzzle)
-    db.commit()
-    db.refresh(puzzle)
-    return serialize_puzzle(puzzle, db)
+    return puzzle
 
 
 @app.post("/api/puzzles/generate", response_model=PuzzleSummary)
 def create_puzzle(payload: PuzzleGenerateRequest, request: Request, db: Session = Depends(get_db)) -> PuzzleSummary:
     user = require_admin_api(request, db)
-    return create_puzzle_record(payload, db, creator=user)
+    puzzle = create_puzzle_record(payload, db, creator=user)
+    if puzzle_is_published(puzzle):
+        puzzle_notifications.queue_puzzle_publication(db, puzzle)
+    db.commit()
+    return serialize_puzzle(puzzle, db)
 
 
 @app.get("/api/puzzle-types")

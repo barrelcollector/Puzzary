@@ -220,16 +220,19 @@ try:
         assert 'href="/admin/puzzles/manual"' not in generate_page.text()
         manual_only_generate = request.get(BASE + "/admin/generate?puzzle_type=manual_clock", max_redirects=0)
         assert manual_only_generate.status == 303
-        assert manual_only_generate.headers["location"] == "/admin/generate?mode=manual&puzzle_type=manual_clock"
+        assert manual_only_generate.headers["location"] == "/generate?puzzle_type=manual_clock"
+        canonical_manual_only = request.get(BASE + "/generate?puzzle_type=manual_clock", max_redirects=0)
+        assert canonical_manual_only.status == 303
+        assert canonical_manual_only.headers["location"] == "/generate?mode=manual&puzzle_type=manual_clock"
         manual_page = request.get(BASE + "/admin/generate?mode=manual")
         assert manual_page.ok and "Module Puzzle Builder" in manual_page.text()
         manual_only_page = request.get(BASE + "/admin/generate?mode=manual&puzzle_type=manual_clock")
         assert manual_only_page.ok and 'value="manual_clock" selected' in manual_only_page.text()
         legacy_manual = request.get(BASE + "/admin/puzzles/manual", max_redirects=0)
-        assert legacy_manual.status == 303 and legacy_manual.headers["location"] == "/admin/generate?mode=manual"
+        assert legacy_manual.status == 303 and legacy_manual.headers["location"] == "/generate?mode=manual"
         legacy_manual_type = request.get(BASE + "/admin/puzzles/manual?puzzle_type=manual_clock", max_redirects=0)
         assert legacy_manual_type.status == 303
-        assert legacy_manual_type.headers["location"] == "/admin/generate?mode=manual&puzzle_type=manual_clock"
+        assert legacy_manual_type.headers["location"] == "/generate?mode=manual&puzzle_type=manual_clock"
         puzzles_page = request.get(BASE + "/admin/puzzles")
         assert puzzles_page.ok and "Manual Puzzle" not in puzzles_page.text()
 
@@ -385,7 +388,18 @@ try:
             login = context.request.post(BASE + "/login", form={"username": "admin", "password": ADMIN_PASSWORD}, max_redirects=0)
             assert login.status == 303
             page = context.new_page()
-            page.goto(BASE + "/admin/generate")
+            page.goto(BASE + "/admin")
+            create_link = page.get_by_role("navigation", name="Administration").get_by_role("link", name="Create", exact=True)
+            assert create_link.get_attribute("href") == "/generate"
+            create_link.evaluate("element => element.click()")
+            page.wait_for_url("**/generate")
+            menu = page.get_by_role("button", name="Menu", exact=True)
+            if menu.is_visible():
+                menu.click()
+            main_link = page.get_by_role("navigation", name="Primary").get_by_role("link", name="Generate", exact=True)
+            assert main_link.get_attribute("href") == "/generate"
+            main_link.click()
+            page.wait_for_url("**/generate")
             assert page.get_by_role("navigation", name="Puzzle creation mode").is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             page.locator('[data-creation-form] input[name="theme"]').evaluate(
@@ -397,7 +411,7 @@ try:
             assert "mode=manual" not in page.url
             page.once("dialog", lambda dialog: dialog.accept())
             page.get_by_role("link", name="Advanced / Manual").evaluate("element => element.click()")
-            page.wait_for_url("**/admin/generate?mode=manual**")
+            page.wait_for_url("**/generate?mode=manual**")
             assert page.get_by_role("heading", name="Create Puzzle").is_visible()
             assert page.locator('[data-creation-form] input[name="theme"]').input_value() == "Unsaved theme"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -410,8 +424,13 @@ try:
             creation_state = page.locator("[data-creation-form]").evaluate(
                 "form => ({type: form.elements.puzzle_type.value, dirty: form.dataset.creationDirty, supports: form.dataset.supportsGenerator, target: form.dataset.manualModeUrl})"
             )
-            assert page.url.endswith("/admin/generate?mode=manual&puzzle_type=manual_clock"), (page.url, creation_state)
-            assert page.get_by_label("Clock face").is_visible()
+            assert page.url.endswith("/generate?mode=manual&puzzle_type=manual_clock"), (page.url, creation_state)
+            page.get_by_label("Clock face").fill("12:00")
+            page.get_by_label("Title").fill(f"Manual clock from shared workflow {width}")
+            page.get_by_role("button", name="Save", exact=True).click()
+            page.wait_for_url("**/admin/puzzles/*/edit?message=*")
+            assert page.get_by_role("heading", name="Edit Puzzle").is_visible()
+            assert page.get_by_label("Title").input_value() == f"Manual clock from shared workflow {width}"
             context.close()
         browser.close()
     print("Plugin web UI, trusted local upload, encrypted settings, metadata, recoverable uninstall, GitHub access, status controls, and supporting APIs passed.")

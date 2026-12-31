@@ -43,7 +43,7 @@
         {% if current_user and current_user.is_guest %}
           <span class="user-pill">{{ current_user.display_name }} (guest)</span>
         {% elif current_user %}
-          {% if current_user.can('puzzles.generate') %}<a class="nav-link" href="/generate">Generate</a>{% endif %}
+          {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a class="nav-link" href="/generate">Generate</a>{% endif %}
           {% if current_user.can_manage %}
             <a class="nav-link" href="/admin">Admin</a>
           {% endif %}

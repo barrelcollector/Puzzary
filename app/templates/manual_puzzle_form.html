@@ -1,0 +1,100 @@
+<script type="application/json" id="manual-editor-values">{{ manual_meta.get("manual_editor_options", {}) | tojson }}</script>
+<form
+  class="panel narrow-panel"
+  method="post"
+  action="{% if is_edit %}/admin/puzzles/{{ selected_puzzle.id }}/edit{% else %}/web/puzzles/manual{% endif %}" data-web-form
+  data-manual-form
+  {% if not is_edit %}data-creation-form{% endif %}
+>
+  <h2>Puzzle Details</h2>
+  {% if is_edit and can_owned(current_user,'puzzles','metadata',selected_puzzle.created_by_id) %}
+    <p><a class="ghost-link" href="/admin/rewards/puzzle/{{ selected_puzzle.id }}">Completion reward</a></p>
+  {% endif %}
+  <label>
+    Puzzle type
+    <select name="puzzle_type" required data-manual-puzzle-type>
+      {% for puzzle_type in puzzle_types %}
+        <option value="{{ puzzle_type.slug }}" {% if (is_edit and selected_puzzle.puzzle_type == puzzle_type.slug) or (not is_edit and requested_puzzle_type == puzzle_type.slug) %}selected{% endif %}>{{ puzzle_type.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Title <input name="title" value="{{ selected_puzzle.title if is_edit else '' }}" placeholder="Optional when using a builder"></label>
+  <label>Theme <input name="theme" value="{{ selected_puzzle.theme if is_edit else 'manual' }}"></label>
+  <label>Difficulty <input name="difficulty" value="{{ selected_puzzle.difficulty if is_edit else 'manual' }}"></label>
+  <label>
+    Completion message
+    <textarea name="completion_message" rows="2" maxlength="500" data-completion-message-input placeholder="Use the default completion message">{{ selected_puzzle.completion_message if is_edit else '' }}</textarea>
+    <small class="muted">Plain text shown to solo players and Group Solve participants after completion.</small>
+  </label>
+  <div class="notice" data-completion-message-preview><strong>Completion preview:</strong> <span data-completion-message-preview-text>{{ selected_puzzle.completion_message if is_edit and selected_puzzle.completion_message else 'Nice solve.' }}</span></div>
+  <label>
+    Save mode
+    <select name="draft">
+      <option value="true" {% if is_draft %}selected{% endif %}>Draft: hide from library, allow preview</option>
+      {% if can_owned(current_user,'puzzles','publish',selected_puzzle.created_by_id if is_edit else current_user.id) %}<option value="false" {% if not is_draft %}selected{% endif %}>Publish now or at the scheduled time</option>{% endif %}
+    </select>
+  </label>
+  {% if can_owned(current_user,'puzzles','publish',selected_puzzle.created_by_id if is_edit else current_user.id) and can_owned(current_user,'puzzles','schedule',selected_puzzle.created_by_id if is_edit else current_user.id) %}<label>
+    Do not publish until
+    <input type="datetime-local" name="publish_at" value="{{ local_datetime_value(selected_puzzle.publish_at) if is_edit else '' }}" data-publish-at-input data-timezone="{{ puzzary_timezone }}">
+    <small class="muted">Optional. Choose Publish mode and a future time. Timezone: {{ puzzary_timezone }}.</small>
+    <span class="muted" data-publish-at-preview></span>
+  </label>{% endif %}
+  <label>
+    Visibility
+    <select name="visibility">
+      <option value="public" {% if manual_meta.get("visibility", "public") != "unlisted" %}selected{% endif %}>Public: discoverable in the library</option>
+      <option value="unlisted" {% if manual_meta.get("visibility") == "unlisted" %}selected{% endif %}>Unlisted: signed-in direct link only</option>
+    </select>
+    <small class="muted">This is separate from draft status. Unlisted published puzzles can be played by signed-in users with the direct link.</small>
+  </label>
+  <label>
+    Offline play
+    <select name="offline_allowed">
+      <option value="true" {% if not is_edit or not manual_meta.get("offline_disabled") %}selected{% endif %}>Allow complete offline play</option>
+      <option value="false" {% if is_edit and manual_meta.get("offline_disabled") %}selected{% endif %}>Disable offline play and verification data downloads</option>
+    </select>
+    <small class="muted">Supported modules download the verification or game data needed to play without the server. Disable this when that material must stay server-side.</small>
+  </label>
+  <label>
+    Puzzle access password
+    <input name="access_password" type="password" maxlength="128" autocomplete="new-password" placeholder="{{ 'Leave blank to keep current password' if is_edit and selected_puzzle.access_password_hash else 'Optional puzzle password' }}">
+    <small class="muted">Players must unlock this puzzle before any clue, preview, print, API, or Group Solve content is returned.</small>
+  </label>
+  {% if is_edit and selected_puzzle.access_password_hash %}<label><input type="checkbox" name="remove_access_password" value="true"> Remove puzzle access password</label>{% endif %}
+
+  <fieldset>
+    <legend>Editor</legend>
+    <div class="check-list">
+      <label><input type="radio" name="editor_mode" value="helper" data-manual-mode {% if (not is_edit) or manual_meta.get("manual_editor") %}checked{% endif %}> Puzzle Builder</label>
+      <label><input type="radio" name="editor_mode" value="raw" data-manual-mode {% if is_edit and not manual_meta.get("manual_editor") %}checked{% endif %}> Advanced Raw Payloads</label>
+    </div>
+    <small class="muted">Each puzzle type owns its builder fields. Raw payloads remain available as an advanced escape hatch.</small>
+  </fieldset>
+
+  <section data-manual-mode-panel="helper">
+    <h2>Module Puzzle Builder</h2>
+    <p class="muted" data-manual-builder-note></p>
+    <div data-manual-fields></div>
+  </section>
+
+  <section data-manual-mode-panel="raw">
+    <h2>Puzzle Payloads</h2>
+    <p class="muted">Drafts can be incomplete. Publishing requires print, play, and solution payload JSON objects with a matching kind.</p>
+    <label>Prompt <textarea name="prompt" rows="2">{{ selected_puzzle.prompt if is_edit else '' }}</textarea></label>
+    <label>Print payload <textarea name="print_payload" rows="10" spellcheck="false">{{ selected_puzzle.print_payload | tojson(indent=2) if is_edit else "{}" }}</textarea></label>
+    <label>Play payload <textarea name="play_payload" rows="10" spellcheck="false">{{ selected_puzzle.play_payload | tojson(indent=2) if is_edit else "{}" }}</textarea></label>
+    <label>Solution payload <textarea name="solution_payload" rows="10" spellcheck="false">{{ selected_puzzle.solution_payload | tojson(indent=2) if is_edit else "{}" }}</textarea></label>
+    <label>Metadata <textarea name="metadata" rows="6" spellcheck="false">{{ selected_puzzle.puzzle_metadata | tojson(indent=2) if is_edit else "{}" }}</textarea></label>
+    <label>Hints <textarea name="hints" rows="5" placeholder="One hint per line">{% if is_edit %}{% for hint in selected_puzzle.hints | sort(attribute="order") %}{{ hint.text }}{% if not loop.last %}
+{% endif %}{% endfor %}{% endif %}</textarea></label>
+  </section>
+
+  {% if is_edit %}<label>Change note (optional) <input name="change_note" maxlength="500"></label>{% endif %}
+  <div class="action-row">
+    <button type="submit">Save</button>
+    {% if is_edit %}
+      <a class="ghost-button" href="/puzzles/{{ selected_puzzle.id }}">Preview</a>
+    {% endif %}
+  </div>
+</form>

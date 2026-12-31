@@ -32,7 +32,6 @@ assert "docs/puzzle-modules.md" in readme
 assert "## Why Puzzary?" in readme
 assert "## Puzzle modules" in readme
 
-assert 'value="general" placeholder="General"' in admin
 assert 'value="general" placeholder="General"' in generate
 assert 'placeholder="daily_stripe"' not in admin
 assert PuzzleGenerateRequest().theme == "general"

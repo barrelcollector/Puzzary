@@ -323,6 +323,8 @@ def authorize_request(request, db, user, administrative=False):
             raise HTTPException(403, 'Puzzle search permission required')
         return
     if path == '/api/admin/tags':
+        if request.query_params.get('purpose') == 'generation':
+            require(user, 'puzzles.generate'); return
         if not (user.can('puzzles.metadata.own') or user.can('puzzles.metadata.any') or user.can('content.manage')):
             raise HTTPException(403, 'Puzzle metadata permission required')
         return
@@ -332,15 +334,20 @@ def authorize_request(request, db, user, administrative=False):
     if path=='/admin':
         if not management_access(user): raise HTTPException(403,'Management access required')
         return
-    if path == '/admin/generate' and request.query_params.get('mode') == 'manual':
-        require(user,'puzzles.create'); return
-    if path in ['/generate','/web/puzzles/generate','/admin/generate','/api/puzzles/generate','/api/puzzle-types']:
-        require(user,'puzzles.generate'); return
+    if path in {'/generate', '/admin/generate'} and method == 'GET':
+        mode = request.query_params.get('mode')
+        if mode == 'manual':
+            require(user, 'puzzles.create')
+        elif mode == 'generate' or not user.can('puzzles.create'):
+            require(user, 'puzzles.generate')
+        return
+    if path in {'/web/puzzles/generate', '/admin/generate', '/api/puzzles/generate', '/api/puzzle-types'}:
+        require(user, 'puzzles.generate'); return
     if path=='/admin/puzzles':
         if not any(p.startswith('puzzles.') and (p.endswith('.own') or p.endswith('.any') or p in ['puzzles.create','puzzles.import']) for p in effective_permissions(user)):
             raise HTTPException(403,'Puzzle management permission required')
         return
-    if path in ['/admin/puzzles/manual','/api/puzzles/manual']:
+    if path in {'/web/puzzles/manual', '/admin/puzzles/manual', '/api/puzzles/manual'}:
         require(user,'puzzles.create'); return
     if path in ['/admin/puzzles/import','/api/puzzles/import']:
         require(user,'puzzles.import'); return
