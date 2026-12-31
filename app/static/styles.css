@@ -2026,6 +2026,11 @@ legend {
 
   .puzzle-head-actions {
     justify-content: start;
+    gap: 4px;
+  }
+
+  .puzzle-head-actions > :is([data-puzzle-export-open], [data-puzzle-print-link]) {
+    padding-inline: 10px;
   }
 
   body.puzzle-focus-mode .puzzle-head {
