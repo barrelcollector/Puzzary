@@ -9,7 +9,7 @@
   </div>
   {% if session %}
     <div class="action-row">
-      {% if puzzle %}<a class="ghost-button" href="{{ '/library' if server_demo_enabled else '/demo' }}">Back to library</a>{% endif %}
+      {% if puzzle %}<a class="ghost-button" href="{{ '/library' if server_demo_enabled else '/demo' }}">{{ 'Back to library' if server_demo_enabled else 'Demo library' }}</a>{% endif %}
       <form method="post" action="/demo/reset">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit" class="ghost-button">Reset Demo</button>

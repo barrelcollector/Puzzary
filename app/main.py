@@ -10608,6 +10608,7 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
     response = templates.TemplateResponse(request, 'group_lobby.html', {
         'request': request,
         'current_user': current_user(request, db),
+        'demo_room_url': f'/groups/{server_demo.ROOM_ID}' if server_demo.ENABLED else '',
         'groups': lobby['groups'],
         'filters': lobby['filters'],
         'puzzle_types': [{'slug': item.slug, 'label': item.label} for item in list_puzzle_types() if item.collaboration],
