@@ -16,7 +16,7 @@ PUBLIC_GET = {
     "/", "/login", "/demo", "/demo/tour", "/health", "/robots.txt",
     "/library", "/generate", "/groups", "/admin/puzzles", "/api/groups/lobby", "/api/admin/tags",
 }
-PUBLIC_POST = {"/demo/reset", "/demo/exit", "/demo/sign-in"}
+PUBLIC_POST = {"/demo/reset", "/demo/exit", "/demo/sign-in", "/demo/groups"}
 BOARD = re.compile(r"/(?:demo/puzzles/[a-zA-Z0-9_-]{1,80}|puzzles/[a-zA-Z0-9_-]{1,80}(?:/thumbnail)?)")
 MOVE = re.compile(r"/api/demo/puzzles/[a-zA-Z0-9_-]{1,80}/(progress|actions)")
 STATIC = re.compile(r"/(?:static/|plugins/(?:" + "|".join(MODULES) + r")/static/)[a-zA-Z0-9_./-]+")
@@ -24,11 +24,16 @@ STATIC = re.compile(r"/(?:static/|plugins/(?:" + "|".join(MODULES) + r")/static/
 
 ACCOUNT_SOURCE = "server_demo"
 ROOM_ID = "demo-moderation-room"
+LIVE_ROOM = r"demo-live-[0-9a-f]{16}"
+LIVE_PAGE = re.compile(rf"/groups/({LIVE_ROOM})")
+LIVE_API = re.compile(rf"/api/groups/({LIVE_ROOM})")
+LIVE_WRITE = re.compile(rf"/api/groups/({LIVE_ROOM})/(actions|presence)")
+LIVE_SOCKET = re.compile(rf"/api/groups/({LIVE_ROOM})/presence/ws")
 ROLE_SPECS = {
     "publisher": ("Publisher", "Explore the real Generate and puzzle management screens.", "/generate",
                   {"puzzles.generate", "puzzles.create", "puzzles.drafts.own", "puzzles.edit.own",
                    "puzzles.publish.own", "puzzles.schedule.own", "puzzles.metadata.own"}),
-    "player": ("Player", "Browse the library and solve puzzles with temporary progress.", "/library",
+    "player": ("Player", "Play on your own or invite friends to solve a puzzle together.", "/library",
                {"groups.join"}),
     "guest": ("Guest", "Play a sample puzzle with the demo's limited guest account.", "/library", set()),
     "moderator": ("Moderator", "Review a real Group Solve room and its moderation controls.", f"/groups/{ROOM_ID}",
@@ -38,6 +43,10 @@ ROLE_SPECS = {
 
 def is_demo_account(user) -> bool:
     return bool(ENABLED and user and user.registration_source == ACCOUNT_SOURCE and not user.is_admin)
+
+
+def is_live_room(room_id: str) -> bool:
+    return ENABLED and re.fullmatch(LIVE_ROOM, room_id) is not None
 
 
 def seed_accounts(db, ids):
@@ -152,10 +161,14 @@ def check_storage(engine, *, prepare=False) -> set[str]:
 
 def allows(method: str, path: str) -> bool:
     if method in {"GET", "HEAD"}:
-        return path in PUBLIC_GET or path in {f"/groups/{ROOM_ID}", f"/api/groups/{ROOM_ID}"} or bool(BOARD.fullmatch(path)) or (
+        return path in PUBLIC_GET or path in {f"/groups/{ROOM_ID}", f"/api/groups/{ROOM_ID}"} or (
+            bool(BOARD.fullmatch(path) or LIVE_PAGE.fullmatch(path) or LIVE_API.fullmatch(path))
+        ) or (
             bool(STATIC.fullmatch(path)) and not {".", ".."}.intersection(path.split("/"))
         )
-    return method == "POST" and (path in PUBLIC_POST or bool(MOVE.fullmatch(path)))
+    return method == "POST" and (path in PUBLIC_POST or bool(
+        MOVE.fullmatch(path) or LIVE_PAGE.fullmatch(path) or LIVE_WRITE.fullmatch(path)
+    ))
 
 
 class VisitorBoundary:
@@ -165,7 +178,7 @@ class VisitorBoundary:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "websocket":
+        if scope["type"] == "websocket" and not LIVE_SOCKET.fullmatch(scope["path"]):
             await send({"type": "websocket.close", "code": 1008})
             return
         if scope["type"] == "http" and not allows(scope["method"], scope["path"]):

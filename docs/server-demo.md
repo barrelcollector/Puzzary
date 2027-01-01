@@ -1,6 +1,8 @@
 # Public demo server
 
-The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The login page offers one-click sign-in to four demo accounts. Publisher opens Puzzary's creation and puzzle management screens. Player browses the library and can view the sample Group Solve room. Guest browses and plays sample puzzles without Group Solve privileges. Moderator opens the sample room and can inspect its controls. Each browser gets its own temporary puzzle progress. The public roles have no passwords or API tokens. The demo boundary blocks changes to shared puzzles, groups, and server settings.
+The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The login page offers one-click sign-in to four demo accounts. Publisher opens Puzzary's creation and puzzle management screens. Player browses the library and can start a live Group Solve. Guest can browse and play sample puzzles. Moderator opens a read-only room and can inspect its controls. The demo boundary protects published puzzles, account settings, and server configuration.
+
+Use **Start live Group Solve** on the login page or in the Player library, then copy the invite link. Up to six browsers can share a Sudoku board and see each other's moves and cursors for 45 minutes. Invites sign visitors into the Player account when needed. Each browser receives a distinct participant in the room. Live rooms are invite-only and removed when they expire or the server resets. Solo play is separate and also temporary.
 
 ## Prepare a new deployment
 

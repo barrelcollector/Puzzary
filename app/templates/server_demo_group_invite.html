@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Join the Group Solve demo{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <h1>Join a live Group Solve</h1>
+  <p>Solve a Sudoku together and see other players’ moves and cursors as they happen. This room expires automatically.</p>
+  <form method="post" action="/groups/{{ room.id }}">
+    <input type="hidden" name="csrf" value="{{ demo_csrf }}">
+    <button type="submit">Join Group Solve</button>
+  </form>
+</section>
+{% endblock %}

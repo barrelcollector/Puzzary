@@ -2,6 +2,7 @@
   const panel = document.getElementById('group-solve');
   if (!panel) return;
   const id = panel.dataset.group;
+  const liveDemo = panel.dataset.demoLive === 'true';
   const status = panel.querySelector('#group-status');
   let adapter, snapshot, baseline = {}, busy = false, ready = false, focus = '', lastCompleted = false, notice = '';
   let renderedState = '', renderedRevision = -1, mutation = 0;
@@ -734,12 +735,13 @@
   board.addEventListener('focusout',() => { focus = ''; });
   panel.querySelector('#group-copy').addEventListener('click',async () => {
     panel.querySelector('#group-invite').open = true;
-    try { await api(`/api/groups/${id}/invite`); }
+    try { if (!liveDemo) await api(`/api/groups/${id}/invite`); }
     catch (error) { message(error.message); return; }
     try { await navigator.clipboard.writeText(inviteUrl.href); message('Invite link copied.'); }
     catch (_) { message('Clipboard unavailable. The invite link is shown above.'); }
   });
   panel.querySelector('#group-leave').addEventListener('click',async () => {
+    if (liveDemo) { location.assign('/library'); return; }
     mutation++;
     try { await api(`/api/groups/${id}/leave`,{}); location.assign(snapshot?.is_guest ? '/login' : `/puzzles/${panel.dataset.puzzle}`); }
     catch(error) { message(error.message); }
@@ -821,7 +823,8 @@
         return;
       }
       const choice = new URLSearchParams(location.search).get('spectator');
-      const joined = await api('/api/groups/join', {code:id, ...(choice === '1' || choice === '0' ? {spectator:choice === '1'} : {})});
+      const joined = liveDemo ? await api(`/api/groups/${id}`) :
+        await api('/api/groups/join', {code:id, ...(choice === '1' || choice === '0' ? {spectator:choice === '1'} : {})});
       if (joined.url && !joined.pending && followPuzzle(joined)) return;
       if (joined.pending && joined.url !== location.pathname+location.search) { location.replace(joined.url); return; }
       if (joined.pending) { status.textContent = 'Waiting for host approval.'; setTimeout(connect,2000); return; }
@@ -865,6 +868,7 @@
         if (data.closed) { show(data); return; }
       } catch(error) {
         if (error.status === 401 || error.status === 403) { ready = false; block(true); status.textContent = error.message; return; }
+        if (liveDemo && error.status === 404) { ready = false; block(true); status.textContent = 'This demo room expired.'; return; }
         status.textContent = 'Connection interrupted. Reconnecting; unsent edits are kept.';
       } finally { polling = false; }
     }

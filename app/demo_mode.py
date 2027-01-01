@@ -182,8 +182,15 @@ def cleanup(db: Session) -> None:
 
 
 def cleanup_expired() -> None:
+    from app import server_demo
+
     with SessionLocal.begin() as db:
         cleanup(db)
+    if server_demo.ENABLED:
+        from app import server_demo_groups
+
+        with SessionLocal.begin() as db:
+            server_demo_groups.cleanup(db)
 
 
 async def cleanup_loop() -> None:
@@ -371,17 +378,7 @@ def public_state(state: dict) -> dict:
     return {key: value for key, value in state.items() if not key.startswith("_")}
 
 
-def apply_move(request: Request, db: Session, puzzle_id: str, run: str, payload):
-    visitor_only(request, db)
-    config = enabled_settings(db)
-    session = live_session(db, request)
-    if not session:
-        raise HTTPException(401, "Your demo expired. Return to the demo library to start again.")
-    if not hmac.compare_digest(session.run.encode(), run.encode()):
-        raise HTTPException(409, "This demo was reset. Reload the puzzle.")
-    if isinstance(payload, PuzzlePlayAction) and payload.kind not in ACTIONS:
-        raise HTTPException(403, "This action is unavailable in Demo Mode.")
-    puzzle, module = demo_puzzle(db, config, puzzle_id)
+def reserve_move(request, db, config, session, run):
     clock = now()
     burst = int(clock.timestamp() // 10)
     same_window = DemoSession.burst_window == burst
@@ -403,6 +400,20 @@ def apply_move(request: Request, db: Session, puzzle_id: str, run: str, payload)
         if latest.actions >= config.action_limit:
             raise HTTPException(429, "This demo reached its move limit.")
         raise HTTPException(429, "Too many demo moves. Wait a moment and try again.", headers={"Retry-After": "10"})
+
+
+def apply_move(request: Request, db: Session, puzzle_id: str, run: str, payload):
+    visitor_only(request, db)
+    config = enabled_settings(db)
+    session = live_session(db, request)
+    if not session:
+        raise HTTPException(401, "Your demo expired. Return to the demo library to start again.")
+    if not hmac.compare_digest(session.run.encode(), run.encode()):
+        raise HTTPException(409, "This demo was reset. Reload the puzzle.")
+    if isinstance(payload, PuzzlePlayAction) and payload.kind not in ACTIONS:
+        raise HTTPException(403, "This action is unavailable in Demo Mode.")
+    puzzle, module = demo_puzzle(db, config, puzzle_id)
+    reserve_move(request, db, config, session, run)
     db.refresh(session)
     state = deepcopy(saved_progress(session, puzzle).get('state', {}))
     try:

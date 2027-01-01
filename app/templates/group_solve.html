@@ -1,18 +1,19 @@
 <section id="group-solve" data-puzzle="{{ puzzle.id }}" data-group="{{ group_id }}"
-         {% if server_demo_enabled %}data-demo-readonly="true"{% endif %}
+         {% if demo_live_group %}data-demo-live="true"{% elif server_demo_enabled %}data-demo-readonly="true"{% endif %}
          data-supported="{{ 'true' if puzzle_type_definition and puzzle_type_definition.collaboration else 'false' }}">
   {% if group_id %}
     <h2>Group Solve <span id="group-code"></span></h2>
+    {% if demo_live_group %}<p class="muted">Live demo room. Share the invite link to play together.</p>{% endif %}
     <p id="group-status" role="status">Connecting...</p>
     <p id="group-roster-counts" class="muted"></p>
     <div id="group-members" class="group-members"></div>
     <div class="group-tools">
-      <button type="button" id="group-copy" {% if current_user.is_guest or not current_user.can('groups.invite') %}hidden{% endif %}>Copy invite link</button>
+      <button type="button" id="group-copy" {% if not demo_live_group and (current_user.is_guest or not current_user.can('groups.invite')) %}hidden{% endif %}>Copy invite link</button>
       <button type="button" id="group-check">Check group</button>
       <button type="button" id="group-hint">Group hint</button>
       <button type="button" id="group-leave" class="ghost-button">Leave</button>
     </div>
-    <details id="group-invite" {% if current_user.is_guest or not current_user.can('groups.invite') %}hidden{% endif %}>
+    <details id="group-invite" {% if not demo_live_group and (current_user.is_guest or not current_user.can('groups.invite')) %}hidden{% endif %}>
       <summary>Invite link</summary>
       <label>Invite link <input id="group-invite-url" type="text" readonly aria-label="Invite link"></label>
     </details>
