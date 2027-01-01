@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect
+from app.server_demo import check_storage
 
 from app.database import engine
 
@@ -24,7 +24,7 @@ def alembic_config() -> Config:
 
 def upgrade_database() -> None:
     """Bring a fresh or existing Puzzary database to the current revision."""
-    tables = set(inspect(engine).get_table_names())
+    tables = check_storage(engine, prepare=True)
     config = alembic_config()
     if "alembic_version" not in tables and tables:
         if not CORE_TABLES.issubset(tables):

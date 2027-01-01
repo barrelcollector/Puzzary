@@ -57,7 +57,7 @@ from app.content import THEMES
 from app.transport import load_transport_config
 from app.clues import properties_with_clues, stored_definition_clues
 from app.activity_events import event_summary, record_progress_transition, record_puzzle_event
-from app.database import SessionLocal, get_db
+from app.database import SessionLocal, engine, get_db
 from app import puzzle_revisions as revisions
 from app.dictionary_imports import ImportedWord, fetch_dictionary_source, parse_imported_words
 from app.dictionary_queries import (
@@ -139,7 +139,7 @@ from app.plugin_settings import (
     save_plugin_settings,
     validate_plugin_settings,
 )
-from app import demo_mode, puzzle_collections as collections
+from app import demo_mode, puzzle_collections as collections, server_demo
 from app.user_activity import account_activity, progress_states
 from app.library_thumbnails import MAX_ARTWORK_BYTES, embedded_artwork, thumbnail, thumbnail_version
 from app.permissions import (
@@ -269,6 +269,7 @@ templates.env.loader = ChoiceLoader([
     FileSystemLoader(str(path)) for path in plugin_template_directories()
 ] + [templates.env.loader])
 templates.env.globals['can_owned'] = can_owned
+templates.env.globals['server_demo_enabled'] = server_demo.ENABLED
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 for plugin_slug, static_dir in plugin_static_directories().items():
     app.mount(f"/plugins/{plugin_slug}/static", StaticFiles(directory=str(static_dir)), name=f"plugin-{plugin_slug}-static")
@@ -311,6 +312,20 @@ app.include_router(completion_rewards.router)
 from app import offline_downloads
 app.include_router(offline_downloads.router)
 app.include_router(demo_mode.router)
+if server_demo.ENABLED:
+    app.add_middleware(server_demo.VisitorBoundary)
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/demo/tour", include_in_schema=False)
+    def server_demo_tour(request: Request):
+        return templates.TemplateResponse(
+            request, "server_demo_tour.html", {"current_user": None, "hide_app_chrome": True},
+            headers=demo_mode.HEADERS,
+        )
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def server_demo_robots():
+        return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
 templates.env.globals['reward_csrf'] = native_auth.csrf_token
 from app.word_bank_admin import router as word_bank_router
 app.include_router(word_bank_router)
@@ -420,6 +435,10 @@ def template_exists(template_name: str) -> bool:
 
 @app.on_event("startup")
 async def startup() -> None:
+    if server_demo.ENABLED:
+        server_demo.start(app, engine, SessionLocal)
+        return
+    server_demo.check_storage(engine)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with SessionLocal() as db:
         ensure_admin_user(db)

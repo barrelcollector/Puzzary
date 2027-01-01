@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Try Puzzary before self-hosting{% endblock %}
+{% block content %}
+<header class="puzzle-head">
+  <div>
+    <h1>Try Puzzary before self-hosting</h1>
+    <p>Play a sample puzzle and explore the controls available on a self-hosted server.</p>
+  </div>
+  <a class="button-link" href="/demo">Explore Demo Server</a>
+</header>
+<section class="panel" aria-labelledby="tour-title">
+  <h2 id="tour-title">Admin tour</h2>
+  <p>These previews use fictional accounts and settings. Visitors can change their own puzzle progress.</p>
+  <details open>
+    <summary>First-run setup</summary>
+    <ol>
+      <li>Create the initial administrator with a one-time setup link.</li>
+      <li>Choose an instance name, address, language, and time zone.</li>
+      <li>Choose sign-in and registration options, then install puzzle modules.</li>
+    </ol>
+  </details>
+  <details>
+    <summary>Instance settings</summary>
+    <dl>
+      <dt>Instance name</dt><dd>Puzzary Demo</dd>
+      <dt>Sign-in</dt><dd>Local accounts on a fresh server. SSO is optional.</dd>
+      <dt>Registration and mail</dt><dd>Registration is closed on this demo. The tour never sends mail.</dd>
+    </dl>
+  </details>
+  <details>
+    <summary>Users and roles</summary>
+    <dl>
+      <dt>Library player</dt><dd>Open puzzles, play, and track progress.</dd>
+      <dt>Puzzle editor</dt><dd>Create drafts and update puzzles they own.</dd>
+      <dt>Server operator</dt><dd>Manage settings and perform maintenance on a self-hosted server.</dd>
+    </dl>
+  </details>
+  <details>
+    <summary>Puzzle modules</summary>
+    <ul>
+      <li>Maze</li><li>Sudoku</li><li>Minesweeper</li>
+    </ul>
+    <p>These installed modules generated the sample library. Module installation and updates are available on a self-hosted server.</p>
+  </details>
+</section>
+<section class="panel">
+  <h2>Host your own server</h2>
+  <p><a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md">Docker installation and first start</a></p>
+</section>
+{% endblock %}

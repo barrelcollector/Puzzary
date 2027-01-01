@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore the Puzzary demo baseline
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/puzzary-public-demo
+ExecStart=/bin/bash /opt/puzzary-public-demo/reset.sh reset
+TimeoutStartSec=4min
