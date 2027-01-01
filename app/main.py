@@ -325,6 +325,20 @@ if server_demo.ENABLED:
     def server_demo_sign_in(request: Request, role: str = Form(""), csrf: str = Form(""), db: Session = Depends(get_db)):
         return server_demo.sign_in(request, db, role, csrf)
 
+    @app.post("/demo/groups", include_in_schema=False)
+    def server_demo_create_group(request: Request, csrf: str = Form(""), db: Session = Depends(get_db)):
+        from app.server_demo_groups import open_room
+
+        return open_room(request, db, csrf)
+
+    @app.post("/groups/{group_id}", include_in_schema=False)
+    def server_demo_join_group(group_id: str, request: Request, csrf: str = Form(""), db: Session = Depends(get_db)):
+        from app.server_demo_groups import join_room
+
+        if not server_demo.is_live_room(group_id):
+            raise HTTPException(404, "Demo room not found.")
+        return join_room(request, db, group_id, csrf)
+
     @app.get("/robots.txt", include_in_schema=False)
     def server_demo_robots():
         return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
@@ -10618,8 +10632,12 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
 
 
 @app.get('/groups/{group_id}')
-def group_invite(group_id: str, spectator: bool | None = None, db: Session = Depends(get_db)):
+def group_invite(group_id: str, request: Request, spectator: bool | None = None, db: Session = Depends(get_db)):
     from app.groups import group_for
+    if server_demo.is_live_room(group_id):
+        from app.server_demo_groups import invite_page
+
+        return invite_page(request, db, group_id)
     group = group_for(db, group_id)
     role = f'&spectator={int(spectator)}' if spectator is not None else ''
     return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}{role}', status_code=303)
@@ -10830,13 +10848,27 @@ def render_public_share(request: Request, item_id: str, preview: SocialPreview |
 @app.get("/puzzles/{puzzle_id}", response_class=HTMLResponse)
 def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
     group_id = request.query_params.get('group', '')
+    demo_live_group = server_demo.is_live_room(group_id)
     user = current_user(request, db)
     if server_demo.ENABLED:
+        if demo_live_group:
+            from app.models import GroupSolve
+            from app.server_demo_groups import require_player, room_available
+
+            room = db.get(GroupSolve, group_id)
+            if not room_available(room):
+                return RedirectResponse(f"/groups/{group_id}", status_code=303, headers=demo_mode.HEADERS)
+            try:
+                require_player(request, db, room)
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                return RedirectResponse(f"/groups/{group_id}", status_code=303, headers=demo_mode.HEADERS)
         if not server_demo.is_demo_account(user):
             return RedirectResponse("/login", status_code=303, headers=demo_mode.HEADERS)
         if not group_id:
             return RedirectResponse(f"/demo/puzzles/{puzzle_id}", status_code=303, headers=demo_mode.HEADERS)
-        if group_id != server_demo.ROOM_ID or not user.can("groups.join"):
+        if (not demo_live_group and group_id != server_demo.ROOM_ID) or not user.can("groups.join"):
             raise HTTPException(404, "This demo room is unavailable.")
     if not user and group_id:
         from app.groups import group_for, guests_allowed, require_group_user, member_for, writable
@@ -10955,6 +10987,7 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
             "progress_payload": progress_payload,
             "progress_answers": progress_answers,
             "group_id": group_id,
+            "demo_live_group": demo_live_group,
             "publication_state": puzzle_publication_state(puzzle),
             "puzzle_type_definition": puzzle_type,
             "puzzle_template": puzzle_template_name,

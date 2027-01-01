@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
-from app import group_history, group_teams
+from app import group_history, group_teams, server_demo
 from app.database import get_db
 from app.models import GroupSolve, GroupMember, GroupAction, Puzzle, User
 from app.puzzles import get_puzzle_type, list_puzzle_types
@@ -281,6 +281,10 @@ def settings_result(db, group, user):
 
 
 def require_group_user(request, db, group, *, spectator=False):
+    if server_demo.is_live_room(group.id):
+        from app.server_demo_groups import require_player
+
+        return require_player(request, db, group)
     try:
         user = core().require_api_user(request, db)
         from app.permissions import can_view, require
@@ -480,7 +484,7 @@ def transfer_after_departure(db, group, departing_user_id, *, reason, connected_
 
 
 def maybe_transfer_disconnected_host(db, group):
-    if group.closed:
+    if group.closed or server_demo.is_live_room(group.id):
         return None
     host_member = db.scalar(select(GroupMember).where(
         GroupMember.group_id == group.id, GroupMember.user_id == group.host_id
@@ -832,10 +836,10 @@ def public_group_lobby(request: Request, response: Response, q: str = '', puzzle
 
 
 @router.get('/api/groups/{group_id}')
-def read_group(group_id: str, request: Request, focus: str = '', db: Session = Depends(get_db)):
-    from app import server_demo
-
+def read_group(group_id: str, request: Request, response: Response, focus: str = '', db: Session = Depends(get_db)):
     read_only_demo = server_demo.ENABLED and group_id == server_demo.ROOM_ID
+    if read_only_demo or server_demo.is_live_room(group_id):
+        response.headers['Cache-Control'] = 'private, no-store'
     group, user = authorized_group(request, db, group_id, lock=not read_only_demo)
     member = member_for(db, group, user)
     if read_only_demo:
@@ -880,6 +884,16 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         owner = group_history.action_actor(duplicate)
         if owner != user.id: raise HTTPException(409, 'Action ID already used')
         return snapshot(db, group, user)
+    if server_demo.is_live_room(group_id):
+        from app import demo_mode
+        from app.server_demo_groups import LIVE_ACTIONS
+
+        if payload.kind not in LIVE_ACTIONS or request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "This action is unavailable in the demo room.")
+        session = demo_mode.live_session(db, request)
+        if not session:
+            raise HTTPException(403, "Your demo session expired.")
+        demo_mode.reserve_move(request, db, demo_mode.enabled_settings(db), session, session.run)
     if payload.revision > group.revision: raise HTTPException(409, 'Invalid future revision')
     if payload.revision < group.revision - group_history.HISTORY_LIMIT:
         raise HTTPException(409, 'Your session is behind the retained history; synchronize before editing')

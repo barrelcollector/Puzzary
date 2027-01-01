@@ -1,10 +1,15 @@
 """Check the public demo allowlist independently of Compose."""
-from app.server_demo import ROOM_ID, allows
+from app.server_demo import LIVE_SOCKET, ROOM_ID, allows
+
+live_room = "demo-live-1234567890abcdef"
 
 for method, path in (
     ("GET", "/"), ("GET", "/login"), ("GET", "/demo/puzzles/sample"),
     ("GET", "/library"), ("GET", "/generate"), ("GET", "/admin/puzzles"),
     ("GET", f"/api/groups/{ROOM_ID}"), ("POST", "/demo/sign-in"),
+    ("POST", "/demo/groups"), ("GET", f"/groups/{live_room}"), ("POST", f"/groups/{live_room}"),
+    ("GET", f"/api/groups/{live_room}"), ("POST", f"/api/groups/{live_room}/actions"),
+    ("POST", f"/api/groups/{live_room}/presence"),
     ("POST", "/api/demo/puzzles/sample/actions"),
     ("GET", "/plugins/maze/static/play.js"), ("GET", "/static/styles.css"),
 ):
@@ -14,6 +19,8 @@ for method, path in (
     ("GET", "/admin"), ("POST", "/admin/settings"), ("POST", "/login"),
     ("POST", "/demo/start"), ("POST", "/web/puzzles/generate"),
     ("POST", "/admin/puzzles/sample/metadata"), ("POST", f"/api/groups/{ROOM_ID}/actions"),
+    ("POST", f"/api/groups/{live_room}/settings"), ("POST", f"/api/groups/{live_room}/close"),
+    ("POST", f"/api/groups/{live_room}/guests"), ("POST", "/api/groups/demo-live-short/actions"),
     ("POST", "/api/groups/join"), ("GET", "/api/groups/other"), ("GET", "/account"),
     ("POST", "/register"), ("GET", "/docs"), ("GET", "/openapi.json"),
     ("POST", "/api/puzzles/generate"), ("GET", "/plugins/maze/install"),
@@ -22,4 +29,7 @@ for method, path in (
 ):
     assert not allows(method, path), (method, path)
 
-print("Demo account sign-in, permitted pages, and browser-scoped play pass the visitor boundary.")
+assert LIVE_SOCKET.fullmatch(f"/api/groups/{live_room}/presence/ws")
+assert not LIVE_SOCKET.fullmatch(f"/api/groups/{ROOM_ID}/presence/ws")
+
+print("Temporary rooms, permitted pages, and browser-scoped play pass the demo visitor boundary.")

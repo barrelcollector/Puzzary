@@ -46,6 +46,8 @@ def uvicorn_log_config() -> dict:
 
 
 def main() -> None:
+    from app import server_demo
+
     try:
         config = load_transport_config(validate_files=True)
     except TransportConfigurationError as error:
@@ -60,6 +62,7 @@ def main() -> None:
     for warning in config.warnings:
         logger.warning(warning)
 
+    websocket_limits = {"ws_max_size": 16384, "ws_max_queue": 8} if server_demo.ENABLED else {}
     uvicorn.run(
         "app.main:app",
         host=config.host,
@@ -70,6 +73,7 @@ def main() -> None:
         ssl_keyfile=config.tls_key_file or None,
         ssl_keyfile_password=config.tls_key_password or None,
         log_config=uvicorn_log_config(),
+        **websocket_limits,
     )
 
 
