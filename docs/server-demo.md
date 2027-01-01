@@ -1,6 +1,6 @@
 # Public demo server
 
-The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The visitor interface offers sample puzzles, isolated temporary progress, and publisher and moderator previews alongside player and guest workflows. The live login, admin, module installation, and integration routes are unavailable. Use the ordinary installation guide for a private or production server.
+The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The login page offers one-click sign-in to four demo accounts. Publisher opens Puzzary's creation and puzzle management screens. Player browses the library and can view the sample Group Solve room. Guest browses and plays sample puzzles without Group Solve privileges. Moderator opens the sample room and can inspect its controls. Each browser gets its own temporary puzzle progress. The public roles have no passwords or API tokens. The demo boundary blocks changes to shared puzzles, groups, and server settings.
 
 ## Prepare a new deployment
 

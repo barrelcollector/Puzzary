@@ -1,4 +1,5 @@
 <section id="group-solve" data-puzzle="{{ puzzle.id }}" data-group="{{ group_id }}"
+         {% if server_demo_enabled %}data-demo-readonly="true"{% endif %}
          data-supported="{{ 'true' if puzzle_type_definition and puzzle_type_definition.collaboration else 'false' }}">
   {% if group_id %}
     <h2>Group Solve <span id="group-code"></span></h2>

@@ -270,6 +270,7 @@ templates.env.loader = ChoiceLoader([
 ] + [templates.env.loader])
 templates.env.globals['can_owned'] = can_owned
 templates.env.globals['server_demo_enabled'] = server_demo.ENABLED
+templates.env.globals['server_demo_csrf'] = demo_mode.csrf_token
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 for plugin_slug, static_dir in plugin_static_directories().items():
     app.mount(f"/plugins/{plugin_slug}/static", StaticFiles(directory=str(static_dir)), name=f"plugin-{plugin_slug}-static")
@@ -318,10 +319,11 @@ if server_demo.ENABLED:
     @app.get("/", include_in_schema=False)
     @app.get("/demo/tour", include_in_schema=False)
     def server_demo_tour(request: Request):
-        return templates.TemplateResponse(
-            request, "server_demo_tour.html", {"current_user": None, "hide_app_chrome": True},
-            headers=demo_mode.HEADERS,
-        )
+        return RedirectResponse("/login", status_code=303, headers=demo_mode.HEADERS)
+
+    @app.post("/demo/sign-in", include_in_schema=False)
+    def server_demo_sign_in(request: Request, role: str = Form(""), csrf: str = Form(""), db: Session = Depends(get_db)):
+        return server_demo.sign_in(request, db, role, csrf)
 
     @app.get("/robots.txt", include_in_schema=False)
     def server_demo_robots():
@@ -4926,6 +4928,9 @@ def current_user(request: Request, db: Session) -> User | None:
     if user is None or not user.is_active:
         request.session.clear()
         return None
+    if server_demo.ENABLED and (not server_demo.is_demo_account(user) or demo_mode.live_session(db, request) is None):
+        request.session.clear()
+        return None
     if int(request.session.get("session_version", 0)) != int(user.session_version or 1) or not native_auth.session_allowed(request, db, user):
         request.session.clear()
         return None
@@ -5747,6 +5752,11 @@ def oidc_callback(
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, db: Session = Depends(get_db)):
+    if server_demo.ENABLED:
+        return templates.TemplateResponse(
+            request, "server_demo_login.html", server_demo.login_context(request, current_user(request, db)),
+            headers=demo_mode.HEADERS,
+        )
     return_to = safe_return_to(request.query_params.get("return_to", ""))
     mode = oidc_login_mode(db)
     user = current_user(request, db)
@@ -10820,6 +10830,13 @@ def render_public_share(request: Request, item_id: str, preview: SocialPreview |
 def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db)):
     group_id = request.query_params.get('group', '')
     user = current_user(request, db)
+    if server_demo.ENABLED:
+        if not server_demo.is_demo_account(user):
+            return RedirectResponse("/login", status_code=303, headers=demo_mode.HEADERS)
+        if not group_id:
+            return RedirectResponse(f"/demo/puzzles/{puzzle_id}", status_code=303, headers=demo_mode.HEADERS)
+        if group_id != server_demo.ROOM_ID or not user.can("groups.join"):
+            raise HTTPException(404, "This demo room is unavailable.")
     if not user and group_id:
         from app.groups import group_for, guests_allowed, require_group_user, member_for, writable
         group = group_for(db, group_id)

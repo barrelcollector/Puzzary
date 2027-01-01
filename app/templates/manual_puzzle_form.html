@@ -92,7 +92,7 @@
 
   {% if is_edit %}<label>Change note (optional) <input name="change_note" maxlength="500"></label>{% endif %}
   <div class="action-row">
-    <button type="submit">Save</button>
+    <button type="submit" {% if server_demo_enabled %}disabled{% endif %}>Save</button>
     {% if is_edit %}
       <a class="ghost-button" href="/puzzles/{{ selected_puzzle.id }}">Preview</a>
     {% endif %}

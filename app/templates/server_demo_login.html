@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Log in to the Puzzary Demo{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/server-demo-tour.css?v=2">
+<header class="puzzle-head">
+  <div>
+    <h1>Choose a demo account</h1>
+    <p>Try Puzzary with one of four accounts. Select a role to log in and switch roles at any time.</p>
+  </div>
+</header>
+<div class="demo-role-grid">
+  {% for key, role in roles.items() %}
+    <section class="panel" aria-labelledby="demo-{{ key }}">
+      <h2 id="demo-{{ key }}">{{ role[0] }}</h2>
+      <p>{{ role[1] }}</p>
+      <form method="post" action="/demo/sign-in">
+        <input type="hidden" name="csrf" value="{{ demo_csrf }}">
+        <input type="hidden" name="role" value="{{ key }}">
+        <button type="submit">Log in as {{ role[0] }}</button>
+      </form>
+    </section>
+  {% endfor %}
+</div>
+<p class="demo-self-host"><a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md">Run Puzzary on your own server</a></p>
+{% endblock %}

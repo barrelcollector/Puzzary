@@ -1,8 +1,8 @@
 <nav class="admin-nav" aria-label="Administration">
-  <a href="/admin">Dashboard</a>
+  {% if not server_demo_enabled %}<a href="/admin">Dashboard</a>{% endif %}
   {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a href="/generate">Create</a>{% endif %}
   {% if current_user.can('puzzles.edit.own') or current_user.can('puzzles.edit.any') or current_user.can('puzzles.create') %}<a href="/admin/puzzles">Puzzles</a>{% endif %}
-  {% if current_user.can('puzzles.metadata.own') or current_user.can('puzzles.metadata.any') %}<a href="/admin/series">Series</a>{% endif %}
+  {% if not server_demo_enabled and (current_user.can('puzzles.metadata.own') or current_user.can('puzzles.metadata.any')) %}<a href="/admin/series">Series</a>{% endif %}
   {% if current_user.can('content.manage') %}
   <a href="/admin/dictionary">Dictionary</a><a href="/admin/word-banks">Word Banks</a><a href="/admin/tags">Tags</a>
   {% endif %}
@@ -15,9 +15,9 @@
   {% if current_user.can('themes.manage') or current_user.can('settings.manage') %}<a href="/admin/themes">Themes</a>{% endif %}
   {% if current_user.can('issues.edit.own') or current_user.can('issues.edit.any') %}<a href="/admin/publishing">Publishing</a>{% endif %}
   {% if current_user.can('audit.view') %}<a href="/admin/audit">Audit Log</a>{% endif %}
-  <form method="post" action="/admin/layout" class="admin-layout-switcher" data-layout-switcher>
+  {% if not server_demo_enabled %}<form method="post" action="/admin/layout" class="admin-layout-switcher" data-layout-switcher>
     <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
     <label>Layout<select name="layout"><option value="new" {% if admin_layout == 'new' %}selected{% endif %}>New</option><option value="old" {% if admin_layout == 'old' %}selected{% endif %}>Old</option></select></label>
     <button type="submit" class="ghost-button">Switch</button>
-  </form>
+  </form>{% endif %}
 </nav>

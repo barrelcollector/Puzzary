@@ -36,8 +36,8 @@ if [[ "$action" = capture ]]; then
     test ! -e data/baseline
     test -z "$(docker compose ps --status running -q edge)"
     users=$(docker compose exec -T db psql -XAt -v ON_ERROR_STOP=1 -U puzzary_demo -d puzzary_server_demo \
-        -c 'select (select count(*) from users) + (select count(*) from demo_sessions) + (select count(*) from demo_start_windows)' </dev/null)
-    test "$users" = 0
+        -c "select count(*) = 4 and bool_and(registration_source = 'server_demo' and is_active and not is_admin and password_hash is null and api_token_hash is null) and not exists (select from demo_sessions) and not exists (select from demo_start_windows) from users" </dev/null)
+    test "$users" = t
     # Capture before the public edge is enabled, so no visitor state is included.
     docker compose stop app
     trap 'docker compose up -d --wait app; rm -rf -- "$stage"' EXIT

@@ -3,13 +3,13 @@
 {% block content %}
 <header class="puzzle-head">
   <div>
-    <h1>Demo Mode</h1>
-    <p class="muted">Try selected puzzles without an account. Demo progress is temporary.</p>
+    <h1>{{ 'Puzzle Play' if server_demo_enabled else 'Demo Mode' }}</h1>
+    {% if not server_demo_enabled %}<p class="muted">Try selected puzzles without an account. Demo progress is temporary.</p>{% endif %}
     {% if session %}<p class="muted">This session expires at {{ local_datetime_label(session.expires_at) }} ({{ puzzary_timezone }}).</p>{% endif %}
   </div>
   {% if session %}
     <div class="action-row">
-      {% if puzzle %}<a class="ghost-button" href="/demo">Demo library</a>{% endif %}
+      {% if puzzle %}<a class="ghost-button" href="{{ '/library' if server_demo_enabled else '/demo' }}">Back to library</a>{% endif %}
       <form method="post" action="/demo/reset">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit" class="ghost-button">Reset Demo</button>
@@ -20,7 +20,7 @@
       </form>
     </div>
   {% else %}
-    {% if server_demo_enabled %}<a class="ghost-link" href="/demo/tour">Explore demo roles</a>{% else %}<a class="ghost-link" href="/login">Back to log in</a>{% endif %}
+    <a class="ghost-link" href="/login">{{ 'Choose demo account' if server_demo_enabled else 'Back to log in' }}</a>
   {% endif %}
 </header>
 

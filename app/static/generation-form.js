@@ -274,7 +274,7 @@
     const nextButton = form.querySelector("[data-wizard-next]");
     const submitButton = form.querySelector("[data-wizard-submit]");
     if (nextButton) nextButton.disabled = !supportsGenerator;
-    if (submitButton) submitButton.disabled = !supportsGenerator;
+    if (submitButton) submitButton.disabled = !supportsGenerator || submitButton.hasAttribute("data-demo-disabled");
     form.dataset.supportsGenerator = supportsGenerator ? "true" : "false";
     renderSummary(form);
   }

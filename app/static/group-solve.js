@@ -812,6 +812,14 @@
   });
   async function connect() {
     try {
+      if (panel.dataset.demoReadonly === 'true') {
+        show(await api(`/api/groups/${id}`));
+        panel.querySelectorAll('input, select, button, textarea').forEach((control) => {
+          control.disabled = true;
+        });
+        status.textContent = 'Sample room · Read-only';
+        return;
+      }
       const choice = new URLSearchParams(location.search).get('spectator');
       const joined = await api('/api/groups/join', {code:id, ...(choice === '1' || choice === '0' ? {spectator:choice === '1'} : {})});
       if (joined.url && !joined.pending && followPuzzle(joined)) return;

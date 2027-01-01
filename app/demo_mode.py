@@ -161,9 +161,10 @@ def key_for(request: Request) -> str | None:
 
 
 def visitor_only(request: Request, db: Session) -> None:
-    from app import main
+    from app import main, server_demo
 
-    if request.headers.get("authorization") or main.current_user(request, db):
+    user = main.current_user(request, db)
+    if request.headers.get("authorization") or (user and not server_demo.is_demo_account(user)):
         raise HTTPException(403, "Sign out of your account to use Demo Mode.")
 
 
@@ -217,8 +218,10 @@ def enabled_settings(db: Session) -> Settings:
 
 @router.get("/demo")
 def library(request: Request, db: Session = Depends(get_db)):
-    from app import main
+    from app import main, server_demo
 
+    if server_demo.ENABLED:
+        return redirect("/library" if main.current_user(request, db) else "/login")
     visitor_only(request, db)
     config = enabled_settings(db)
     session = live_session(db, request)
@@ -282,18 +285,20 @@ def start(request: Request, csrf: str = Form(""), db: Session = Depends(get_db))
 
 @router.post("/demo/reset")
 def reset(request: Request, csrf: str = Form(""), db: Session = Depends(get_db)):
+    from app import server_demo
+
     visitor_only(request, db)
     require_csrf(request, csrf)
     enabled_settings(db)
     db.execute(update(DemoSession).where(DemoSession.key == key_for(request), DemoSession.expires_at > now())
                .values(progress={}, run=secrets.token_hex(16)))
     db.commit()
-    return redirect()
+    return redirect("/library" if server_demo.ENABLED else "/demo")
 
 
 @router.post("/demo/exit")
 def exit_demo(request: Request, csrf: str = Form(""), destination: str = Form(""), db: Session = Depends(get_db)):
-    from app import main
+    from app import main, server_demo
 
     require_csrf(request, csrf)
     if key := key_for(request):
@@ -301,6 +306,8 @@ def exit_demo(request: Request, csrf: str = Form(""), destination: str = Form(""
         db.commit()
     request.session.pop(COOKIE_SLOT, None)
     request.session.pop(CSRF_SLOT, None)
+    if server_demo.ENABLED:
+        request.session.clear()
     return redirect("/register" if destination == "register" and main.public_registration_available(db) else "/login")
 
 
