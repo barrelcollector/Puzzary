@@ -10634,11 +10634,11 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
 @app.get('/groups/{group_id}')
 def group_invite(group_id: str, request: Request, spectator: bool | None = None, db: Session = Depends(get_db)):
     from app.groups import group_for
-    group = group_for(db, group_id)
     if server_demo.is_live_room(group_id):
         from app.server_demo_groups import invite_page
 
-        return invite_page(request, db, group)
+        return invite_page(request, db, group_id)
+    group = group_for(db, group_id)
     role = f'&spectator={int(spectator)}' if spectator is not None else ''
     return RedirectResponse(f'/puzzles/{group.puzzle_id}?group={group.id}{role}', status_code=303)
 
@@ -10852,10 +10852,12 @@ def puzzle_page(puzzle_id: str, request: Request, db: Session = Depends(get_db))
     user = current_user(request, db)
     if server_demo.ENABLED:
         if demo_live_group:
-            from app.groups import group_for
-            from app.server_demo_groups import require_player
+            from app.models import GroupSolve
+            from app.server_demo_groups import require_player, room_available
 
-            room = group_for(db, group_id)
+            room = db.get(GroupSolve, group_id)
+            if not room_available(room):
+                return RedirectResponse(f"/groups/{group_id}", status_code=303, headers=demo_mode.HEADERS)
             try:
                 require_player(request, db, room)
             except HTTPException as error:

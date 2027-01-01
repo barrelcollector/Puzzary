@@ -11,7 +11,7 @@
       <button type="button" id="group-copy" {% if not demo_live_group and (current_user.is_guest or not current_user.can('groups.invite')) %}hidden{% endif %}>Copy invite link</button>
       <button type="button" id="group-check">Check group</button>
       <button type="button" id="group-hint">Group hint</button>
-      <button type="button" id="group-leave" class="ghost-button">Leave</button>
+      <button type="button" id="group-leave" class="ghost-button">{{ 'Back to library' if demo_live_group else 'Leave' }}</button>
     </div>
     <details id="group-invite" {% if not demo_live_group and (current_user.is_guest or not current_user.can('groups.invite')) %}hidden{% endif %}>
       <summary>Invite link</summary>

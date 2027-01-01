@@ -100,7 +100,8 @@ def open_room(request, db, csrf):
 
 
 def join_room(request, db, room_id, csrf):
-    groups.writable(groups.group_for(db, room_id))
+    if not room_available(db.get(GroupSolve, room_id)):
+        return RedirectResponse(f"/groups/{room_id}", status_code=303, headers=demo_mode.HEADERS)
     session = admit(request, db, csrf)
     room = groups.group_for(db, room_id, lock=True)
     add_member(db, room, session)
@@ -113,15 +114,21 @@ def board_redirect(room):
     return RedirectResponse(f"/puzzles/{room.puzzle_id}?group={room.id}", status_code=303, headers=demo_mode.HEADERS)
 
 
-def invite_page(request, db, room):
+def room_available(room):
+    return room is not None and not room.closed and groups.utc(room.expires_at) > groups.now()
+
+
+def invite_page(request, db, room_id):
+    room = db.get(GroupSolve, room_id)
     user = groups.core().current_user(request, db)
     session = demo_mode.live_session(db, request)
-    groups.writable(room)
-    if user and user.can("groups.join") and session and find_member(db, room, session):
+    available = room_available(room)
+    if available and user and user.can("groups.join") and session and find_member(db, room, session):
         return board_redirect(room)
     return groups.core().templates.TemplateResponse(
         request, "server_demo_group_invite.html",
-        {"current_user": user, "room": room, "demo_csrf": demo_mode.csrf_token(request)},
+        {"current_user": user, "room": room if available else None, "demo_csrf": demo_mode.csrf_token(request)},
+        status_code=200 if available else 410,
         headers=demo_mode.HEADERS,
     )
 
