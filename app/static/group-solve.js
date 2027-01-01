@@ -677,7 +677,13 @@
     });
   }
   window.PuzzaryGroup = {
-    register(value) { adapter = value; pointer = null; observePointerSurface(); renderedState = ''; if (snapshot) show(snapshot); flushState(); },
+    register(value) {
+      // Minesweeper's action-only adapter never produces cell patches.
+      adapter = !value.scope && board.querySelector('.minesweeper-play') ? {...value, scope: () => ({})} : value;
+      pointer = null; observePointerSurface(); renderedState = '';
+      if (snapshot) show(snapshot);
+      flushState();
+    },
     action(kind,target='') { return send(kind,target); },
     color(userId) { return playerColor(userId); },
     save() {
