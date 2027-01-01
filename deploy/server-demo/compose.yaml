@@ -76,7 +76,7 @@ networks:
   private:
     internal: true
     ipam:
-      config: [{subnet: 172.29.131.0/24}]
+      config: [{subnet: 172.29.131.0/24, ip_range: 172.29.131.128/25}]
   uplink:
 
 volumes:
