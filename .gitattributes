@@ -2,3 +2,5 @@
 content_packs/**/*.json -text
 # Upstream license notices are retained verbatim, including original whitespace.
 content_packs/**/licenses/** -text whitespace=-blank-at-eol,-blank-at-eof
+# Linux demo deployment files must retain LF in release archives.
+deploy/server-demo/** text eol=lf

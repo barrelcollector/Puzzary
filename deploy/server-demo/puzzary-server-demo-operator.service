@@ -1,0 +1,12 @@
+[Unit]
+Description=Private Puzzary demo operator page
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/puzzary-public-demo
+ExecStart=/usr/bin/python3 /opt/puzzary-public-demo/operator_page.py
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -58,6 +58,9 @@
     </header>
   {% endif %}
   <main class="page">
+    {% if server_demo_enabled %}
+      <aside class="notice" aria-label="Demo Server"><strong>Demo Server</strong> · Progress is temporary. A server reset may end your session. <a href="/demo/tour">Explore the admin tour</a></aside>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
   {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script><script src="/static/pwa.js?v=3" defer></script>{% endif %}

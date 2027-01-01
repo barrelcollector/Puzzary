@@ -1,0 +1,85 @@
+name: puzzary-public-demo
+
+x-demo-logs: &demo-logs
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "3"
+
+services:
+  app:
+    image: ${PUZZARY_DEMO_IMAGE:?Set the verified Core demo image}
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *demo-logs
+    environment:
+      DATABASE_URL: postgresql+psycopg://puzzary_demo:${POSTGRES_PASSWORD:?Set the demo database password}@db:5432/puzzary_server_demo
+      PUZZARY_SERVER_DEMO_MODE: "true"
+      PUZZARY_SERVER_DEMO_ID: ${PUZZARY_SERVER_DEMO_ID:?Set a separate demo storage identity}
+      SESSION_SECRET: ${SESSION_SECRET:?Set a separate demo session secret}
+      PUZZARY_CORE_UPDATE_CHECKS: "false"
+      PUZZARY_SECURE_COOKIES: "true"
+      PUZZARY_TRUSTED_PROXIES: 172.29.131.2
+      APP_BASE_URL: https://${DEMO_HOST:?Set the demo domain}
+      UPLOAD_DIR: /data/uploads
+      PUZZARY_PLUGIN_DIR: /demo-modules
+    volumes:
+      - ./data/app:/data
+      - ./modules:/demo-modules:ro
+    networks: [private]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/health', timeout=4).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    mem_limit: 320m
+    logging: *demo-logs
+    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "max_connections=40"]
+    environment:
+      POSTGRES_USER: puzzary_demo
+      POSTGRES_DB: puzzary_server_demo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the demo database password}
+    volumes: [postgres:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U puzzary_demo -d puzzary_server_demo"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *demo-logs
+    ports: ["80:80", "443:443"]
+    environment:
+      DEMO_HOST: ${DEMO_HOST:?Set the demo domain}
+    networks:
+      private:
+        ipv4_address: 172.29.131.2
+      uplink:
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  private:
+    internal: true
+    ipam:
+      config: [{subnet: 172.29.131.0/24, ip_range: 172.29.131.128/25}]
+  uplink:
+
+volumes:
+  postgres:
+  caddy_data:
+  caddy_config:
