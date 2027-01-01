@@ -25,7 +25,7 @@ if [[ -e data/app ]]; then
 else
     test "$action" = reset
 fi
-instance_image=$(docker compose config --images app)
+instance_image=$(docker compose config --format json | python3 -c 'import json, sys; print(json.load(sys.stdin)["services"]["app"]["image"])')
 revision=$(docker image inspect "$instance_image" --format '{{.Id}}')
 schema=$(docker compose exec -T db psql -XAt -v ON_ERROR_STOP=1 -U puzzary_demo -d puzzary_server_demo \
     -c 'select version_num from alembic_version' </dev/null)

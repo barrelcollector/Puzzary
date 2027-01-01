@@ -19,6 +19,7 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?Set a separate demo session secret}
       PUZZARY_CORE_UPDATE_CHECKS: "false"
       PUZZARY_SECURE_COOKIES: "true"
+      PUZZARY_TRUSTED_PROXIES: 172.29.131.2
       APP_BASE_URL: https://${DEMO_HOST:?Set the demo domain}
       UPLOAD_DIR: /data/uploads
       PUZZARY_PLUGIN_DIR: /demo-modules
@@ -62,7 +63,10 @@ services:
     ports: ["80:80", "443:443"]
     environment:
       DEMO_HOST: ${DEMO_HOST:?Set the demo domain}
-    networks: [private, uplink]
+    networks:
+      private:
+        ipv4_address: 172.29.131.2
+      uplink:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -71,6 +75,8 @@ services:
 networks:
   private:
     internal: true
+    ipam:
+      config: [{subnet: 172.29.131.0/24}]
   uplink:
 
 volumes:
