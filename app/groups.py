@@ -833,8 +833,13 @@ def public_group_lobby(request: Request, response: Response, q: str = '', puzzle
 
 @router.get('/api/groups/{group_id}')
 def read_group(group_id: str, request: Request, focus: str = '', db: Session = Depends(get_db)):
-    group, user = authorized_group(request, db, group_id, lock=True)
+    from app import server_demo
+
+    read_only_demo = server_demo.ENABLED and group_id == server_demo.ROOM_ID
+    group, user = authorized_group(request, db, group_id, lock=not read_only_demo)
     member = member_for(db, group, user)
+    if read_only_demo:
+        return snapshot(db, group, user)
     member.seen_at = now(); member.focus = '' if member.role == 'spectator' else focus[:80]
     host_change = maybe_transfer_disconnected_host(db, group)
     db.commit()

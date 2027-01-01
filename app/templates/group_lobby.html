@@ -5,9 +5,18 @@
   <div class="group-lobby-heading">
     <div>
       <h1>Public Group Solve Lobby</h1>
-      <p class="muted">Find host-listed sessions. Join a session to play, or watch as a spectator when the host allows it.</p>
+      {% if demo_room_url %}
+        <p class="muted">Explore how a shared Group Solve room looks in Puzzary.</p>
+      {% else %}
+        <p class="muted">Find host-listed sessions. Join a session to play, or watch as a spectator when the host allows it.</p>
+      {% endif %}
     </div>
     <a href="/library" class="button-link ghost-button">Puzzle Library</a>
+    {% if demo_room_url and current_user and current_user.can('groups.join') %}
+      <a href="{{ demo_room_url }}" class="button-link">View sample room</a>
+    {% elif demo_room_url %}
+      <a href="/login" class="button-link">Choose demo account</a>
+    {% endif %}
   </div>
   <form id="group-lobby-filters" class="group-lobby-filters" action="/groups" method="get">
     <label>Search puzzle title <input name="q" type="search" maxlength="160" value="{{ filters.q }}"></label>

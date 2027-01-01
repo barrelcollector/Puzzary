@@ -1,24 +1,7 @@
-.demo-role-links {
-  margin-bottom: 16px;
-}
-
 .demo-role-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-}
-
-.demo-role-controls {
-  display: grid;
-  gap: 8px;
-}
-
-.demo-role-controls button {
-  justify-self: start;
-}
-
-.demo-role-controls [role="status"] {
-  overflow-wrap: anywhere;
 }
 
 .demo-self-host {

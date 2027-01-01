@@ -38,19 +38,24 @@
       <span class="topbar-spacer"></span>
       <button type="button" class="topbar-menu-toggle ghost-button" aria-expanded="false" aria-controls="primary-navigation" data-navigation-toggle hidden><span aria-hidden="true">☰</span><span>Menu</span></button>
       <nav class="topbar-menu" id="primary-navigation" aria-label="Primary" data-navigation-menu>
-        {% if not current_user or not current_user.is_guest %}<button type="button" class="nav-link pwa-install" data-pwa-install hidden>Install app</button>{% endif %}
-        {% if not current_user or not current_user.is_guest %}<a class="nav-link" href="/groups">Group Solve</a>{% endif %}
+        {% if not server_demo_enabled and (not current_user or not current_user.is_guest) %}<button type="button" class="nav-link pwa-install" data-pwa-install hidden>Install app</button>{% endif %}
+        {% if (server_demo_enabled and current_user and current_user.can('groups.join')) or (not server_demo_enabled and (not current_user or not current_user.is_guest)) %}<a class="nav-link" href="/groups">Group Solve</a>{% endif %}
         {% if current_user and current_user.is_guest %}
           <span class="user-pill">{{ current_user.display_name }} (guest)</span>
         {% elif current_user %}
           {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a class="nav-link" href="/generate">Generate</a>{% endif %}
-          {% if current_user.can_manage %}
+          {% if server_demo_enabled %}
+            {% if current_user.can('puzzles.metadata.own') %}<a class="nav-link" href="/admin/puzzles">Manage puzzles</a>{% endif %}
+          {% elif current_user.can_manage %}
             <a class="nav-link" href="/admin">Admin</a>
           {% endif %}
-          <a class="nav-link" href="/offline">Offline</a>
-          <a class="nav-link" href="/account" data-account-link>Account</a>
+          {% if not server_demo_enabled %}
+            <a class="nav-link" href="/offline">Offline</a>
+            <a class="nav-link" href="/account" data-account-link>Account</a>
+          {% endif %}
           <span class="user-pill">{{ current_user.display_name }}</span>
-          <form method="post" action="/logout" class="logout-form">
+          <form method="post" action="{{ '/demo/exit' if server_demo_enabled else '/logout' }}" class="logout-form">
+            {% if server_demo_enabled %}<input type="hidden" name="csrf" value="{{ server_demo_csrf(request) }}">{% endif %}
             <button type="submit" class="ghost-button">Log out</button>
           </form>
         {% endif %}
@@ -59,12 +64,12 @@
   {% endif %}
   <main class="page">
     {% if server_demo_enabled %}
-      <aside class="notice" aria-label="Demo Server"><strong>Demo Server</strong> · Progress is temporary. A server reset may end your session. <a href="/demo/tour">Explore demo roles</a></aside>
+      <aside class="notice" aria-label="Demo Server"><strong>Demo Server</strong> · Puzzle progress is temporary. Shared content and settings are read-only. <a href="/login">Choose demo account</a></aside>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script><script src="/static/pwa.js?v=3" defer></script>{% endif %}
-  {% if current_user and not current_user.is_guest and current_user.can('library.view') and not hide_app_chrome and not print_pdf_css %}
+  {% if not print_pdf_css %}<script src="/static/navigation.js?v=1" defer></script>{% if not server_demo_enabled %}<script src="/static/pwa.js?v=3" defer></script>{% endif %}{% endif %}
+  {% if not server_demo_enabled and current_user and not current_user.is_guest and current_user.can('library.view') and not hide_app_chrome and not print_pdf_css %}
     {% if request.url.path != '/rewards' and not request.url.path.startswith('/offline/puzzles/') %}
     <dialog id="completion-reward-dialog" class="reward-dialog" aria-labelledby="completion-reward-title" data-csrf="{{ reward_csrf(request) }}">
       <header><h2 id="completion-reward-title">Completion rewards</h2>
@@ -76,8 +81,8 @@
     <script src="/static/completion-rewards.js?v=1" defer></script>
     {% endif %}
   {% endif %}
-  {% if current_user and not current_user.is_guest and not hide_app_chrome and not print_pdf_css %}<script src="/static/notifications.js?v=2" defer></script>{% endif %}
-  {% if current_user and not current_user.is_guest and current_user.can('puzzles.play') and not print_pdf_css %}
+  {% if not server_demo_enabled and current_user and not current_user.is_guest and not hide_app_chrome and not print_pdf_css %}<script src="/static/notifications.js?v=2" defer></script>{% endif %}
+  {% if not server_demo_enabled and current_user and not current_user.is_guest and current_user.can('puzzles.play') and not print_pdf_css %}
     <script src="/static/offline-downloads.js?v=1" defer></script>
   {% endif %}
   {% block scripts %}{% endblock %}

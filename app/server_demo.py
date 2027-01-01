@@ -12,11 +12,115 @@ from starlette.responses import PlainTextResponse
 ENABLED = os.getenv("PUZZARY_SERVER_DEMO_MODE", "").strip().lower() == "true"
 MODULES = ("maze", "sudoku", "minesweeper")
 MARKER = "puzzary_server_demo_identity"
-PUBLIC_GET = {"/", "/demo", "/demo/tour", "/health", "/robots.txt"}
-PUBLIC_POST = {"/demo/start", "/demo/reset", "/demo/exit"}
-BOARD = re.compile(r"/demo/puzzles/[a-zA-Z0-9_-]{1,80}")
+PUBLIC_GET = {
+    "/", "/login", "/demo", "/demo/tour", "/health", "/robots.txt",
+    "/library", "/generate", "/groups", "/admin/puzzles", "/api/groups/lobby", "/api/admin/tags",
+}
+PUBLIC_POST = {"/demo/reset", "/demo/exit", "/demo/sign-in"}
+BOARD = re.compile(r"/(?:demo/puzzles/[a-zA-Z0-9_-]{1,80}|puzzles/[a-zA-Z0-9_-]{1,80}(?:/thumbnail)?)")
 MOVE = re.compile(r"/api/demo/puzzles/[a-zA-Z0-9_-]{1,80}/(progress|actions)")
 STATIC = re.compile(r"/(?:static/|plugins/(?:" + "|".join(MODULES) + r")/static/)[a-zA-Z0-9_./-]+")
+
+
+ACCOUNT_SOURCE = "server_demo"
+ROOM_ID = "demo-moderation-room"
+ROLE_SPECS = {
+    "publisher": ("Publisher", "Explore the real Generate and puzzle management screens.", "/generate",
+                  {"puzzles.generate", "puzzles.create", "puzzles.drafts.own", "puzzles.edit.own",
+                   "puzzles.publish.own", "puzzles.schedule.own", "puzzles.metadata.own"}),
+    "player": ("Player", "Browse the library and solve puzzles with temporary progress.", "/library",
+               {"groups.join"}),
+    "guest": ("Guest", "Play a sample puzzle with the demo's limited guest account.", "/library", set()),
+    "moderator": ("Moderator", "Review a real Group Solve room and its moderation controls.", f"/groups/{ROOM_ID}",
+                  {"groups.join", "groups.host", "groups.moderate"}),
+}
+
+
+def is_demo_account(user) -> bool:
+    return bool(ENABLED and user and user.registration_source == ACCOUNT_SOURCE and not user.is_admin)
+
+
+def seed_accounts(db, ids):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from app.models import GroupMember, GroupSolve, PermissionRole, Puzzle, User
+
+    accounts = {}
+    for key, (label, description, _target, permissions) in ROLE_SPECS.items():
+        role = db.scalar(select(PermissionRole).where(PermissionRole.name == f"Demo {label}"))
+        if role is None:
+            role = PermissionRole(name=f"Demo {label}", description=description)
+            db.add(role)
+        role.permissions = sorted({"library.view", "puzzles.play"} | permissions)
+        name = f"Demo {label}"
+        user = db.scalar(select(User).where(User.display_name == name))
+        if user is None:
+            user = User(
+                display_name=name, display_name_normalized=name.lower(),
+                registration_source=ACCOUNT_SOURCE, is_active=True,
+                is_admin=False, permissions_initialized=True,
+            )
+            db.add(user)
+        if (not is_demo_account(user) or not user.is_active or user.password_hash
+                or user.api_token_hash or user.permission_overrides):
+            raise RuntimeError("The dedicated demo role account is not safe for public sign-in.")
+        user.roles = [role]
+        accounts[key] = user
+
+    db.flush()
+    if db.get(GroupSolve, ROOM_ID) is None:
+        puzzle = db.get(Puzzle, ids[0])
+        room = GroupSolve(
+            id=ROOM_ID, code="DEMO-ROOM", puzzle_id=puzzle.id, revision_number=puzzle.revision_number,
+            host_id=accounts["moderator"].id, public_lobby=True, edits_paused=True, join_locked=True,
+            expires_at=datetime(2100, 1, 1, tzinfo=timezone.utc),
+        )
+        room.members = [
+            GroupMember(user_id=user.id, role="spectator" if key == "guest" else "player")
+            for key, user in accounts.items()
+        ]
+        db.add(room)
+    for puzzle_id in ids:
+        db.get(Puzzle, puzzle_id).created_by_id = accounts["publisher"].id
+
+
+def sign_in(request, db, role, csrf):
+    from sqlalchemy import select
+    from starlette.exceptions import HTTPException
+    from starlette.responses import RedirectResponse
+
+    from app import demo_mode
+    from app.models import User
+
+    demo_mode.require_csrf(request, csrf)
+    spec = ROLE_SPECS.get(role)
+    if not spec:
+        raise HTTPException(404, "This demo role does not exist.")
+    label, _description, target, _permissions = spec
+    user = db.scalar(select(User).where(User.display_name == f"Demo {label}"))
+    if not is_demo_account(user) or not user.is_active:
+        raise HTTPException(503, "This demo account is unavailable.")
+    demo_mode.start(request, csrf, db)
+    if demo_mode.live_session(db, request) is None:
+        raise HTTPException(503, "The demo session could not be started.")
+    key = request.session[demo_mode.COOKIE_SLOT]
+    request.session.clear()
+    request.session.update({
+        demo_mode.COOKIE_SLOT: key, "user_id": user.id,
+        "session_version": user.session_version or 1,
+    })
+    return RedirectResponse(target, status_code=303, headers=demo_mode.HEADERS)
+
+
+def login_context(request, user):
+    from app import demo_mode
+
+    return {
+        "current_user": user, "hide_app_chrome": True, "roles": ROLE_SPECS,
+        "demo_csrf": demo_mode.csrf_token(request),
+    }
 
 
 def check_storage(engine, *, prepare=False) -> set[str]:
@@ -48,7 +152,7 @@ def check_storage(engine, *, prepare=False) -> set[str]:
 
 def allows(method: str, path: str) -> bool:
     if method in {"GET", "HEAD"}:
-        return path in PUBLIC_GET or bool(BOARD.fullmatch(path)) or (
+        return path in PUBLIC_GET or path in {f"/groups/{ROOM_ID}", f"/api/groups/{ROOM_ID}"} or bool(BOARD.fullmatch(path)) or (
             bool(STATIC.fullmatch(path)) and not {".", ".."}.intersection(path.split("/"))
         )
     return method == "POST" and (path in PUBLIC_POST or bool(MOVE.fullmatch(path)))
@@ -73,7 +177,7 @@ class VisitorBoundary:
 
 
 def start(app, engine, session_factory):
-    """Seed using installed modules, without provisioning operator accounts or background integrations."""
+    """Seed limited real accounts and puzzles, without operator credentials or integrations."""
     from app import demo_mode, main
     from app.schemas import PuzzleGenerateRequest
     from app.puzzles import list_puzzle_types
@@ -104,4 +208,6 @@ def start(app, engine, session_factory):
             main.set_app_setting(db, main.SETUP_STATUS_KEY, "complete")
             main.set_app_setting(db, "instance_name", "Puzzary Demo")
             main.set_app_setting(db, "server_demo_seeded", "1")
+    with session_factory.begin() as db:
+        seed_accounts(db, demo_mode.settings(db).puzzle_ids)
     app.state.demo_cleanup_task = asyncio.create_task(demo_mode.cleanup_loop())

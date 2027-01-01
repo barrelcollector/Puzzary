@@ -16,6 +16,7 @@
 </section>
 {% if request.query_params.get("message") %}<p class="notice" role="status">{{ request.query_params.get("message") }}</p>{% endif %}
 {% if manual_form_error %}<p class="notice danger" role="alert">{{ manual_form_error }}</p>{% endif %}
+{% if server_demo_enabled %}<p class="notice">Explore the creation settings. Saving and publishing are disabled on the demo server.</p>{% endif %}
 {% if generate_available and manual_available %}
 <nav class="creation-mode-switch narrow-panel" aria-label="Puzzle creation mode">
   <a class="{{ 'ghost-button' if manual_mode else 'button-link' }}" href="{{ generate_url }}"{% if not manual_mode %} aria-current="page"{% endif %} data-creation-mode-link data-creation-mode="generate">Generate</a>
@@ -159,7 +160,7 @@
   <div class="wizard-actions">
     <button type="button" class="ghost-button" data-wizard-back>Back</button>
     <button type="button" data-wizard-next>Next</button>
-    <button type="submit" data-wizard-submit>Generate Puzzle</button>
+    <button type="submit" data-wizard-submit {% if server_demo_enabled %}data-demo-disabled disabled{% endif %}>Generate Puzzle</button>
   </div>
 </form>
 {% endif %}
@@ -170,7 +171,7 @@
 {% endblock %}
 {% block scripts %}
   {% if current_user.can_manage %}<script src="/static/admin-layout.js?v=1"></script>{% endif %}
-  <script src="/static/generation-form.js?v=15"></script>
+  <script src="/static/generation-form.js?v=16"></script>
   <script src="/static/publication-schedule.js?v=2"></script>
   {% for puzzle_type in puzzle_types %}{% if puzzle_type.manual_editor_script %}<script src="{{ puzzle_type.manual_editor_script if puzzle_type.manual_editor_script.startswith('/') else '/static/' ~ puzzle_type.manual_editor_script }}"></script>{% endif %}{% endfor %}
   {% if manual_mode %}

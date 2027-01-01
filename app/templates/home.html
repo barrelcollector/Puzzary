@@ -6,7 +6,7 @@
   <div class="panel">
     <h1>Puzzle &amp; Game Library</h1>
     <p class="muted">Create, organize, play, and share puzzles and games.</p>
-    <a class="ghost-link" href="/collections">Collections</a>
+    {% if not server_demo_enabled %}<a class="ghost-link" href="/collections">Collections</a>{% endif %}
     {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a class="button-link" href="/generate">Generate Puzzle</a>{% endif %}
   </div>
 </section>

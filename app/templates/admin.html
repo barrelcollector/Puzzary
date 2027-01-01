@@ -272,7 +272,7 @@
           <p class="muted">Generated playable and printable puzzle instances.</p>
         </div>
         <span class="action-row">
-          <a class="ghost-button" href="/api/puzzles/export">Export Active Bundle</a>
+          {% if not server_demo_enabled %}<a class="ghost-button" href="/api/puzzles/export">Export Active Bundle</a>{% endif %}
           {% if current_user.can('puzzles.generate') or current_user.can('puzzles.create') %}<a class="button-link" href="/generate">Generate</a>{% endif %}
         </span>
       </section>
@@ -295,7 +295,7 @@
           <button type="button" onclick="navigator.clipboard.writeText(this.parentElement.querySelector('[data-guest-link-url]').value); this.textContent='Copied';">Copy link</button>
         </section>
       {% endif %}
-      <section class="admin-grid two">
+      {% if not server_demo_enabled %}<section class="admin-grid two">
         <form class="panel" method="post" action="/admin/puzzles/import" enctype="multipart/form-data">
           <h2>Import Puzzle</h2>
           <input type="hidden" name="import_request_id" value="{{ puzzle_import_request_id }}">
@@ -346,7 +346,7 @@
             {% endif %}
           </article>
         {% endif %}
-      </section>
+      </section>{% endif %}
       <div class="admin-list">
         {% for puzzle in puzzles %}
           {% set publication_state = puzzle_publication_state(puzzle) %}
@@ -422,7 +422,7 @@
               </label>
               {% if puzzle.access_password_hash %}<label><input type="checkbox" name="remove_access_password" value="true"> Remove puzzle access password</label>{% endif %}
               <div class="notice" data-completion-message-preview><strong>Completion preview:</strong> <span data-completion-message-preview-text>{{ puzzle.completion_message or 'Nice solve.' }}</span></div>
-              <button type="submit">Save</button>
+              <button type="submit" {% if server_demo_enabled %}disabled{% endif %}>Save</button>
               <small role="status" data-save-status></small>
             </form>{% endif %}
             {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}
@@ -441,7 +441,7 @@
                 <label>Concurrent guests <input name="max_concurrent_guests" type="number" min="0" max="1000" value="0"><small class="muted">0 is unlimited; active means seen in the last 20 minutes.</small></label>
                 <div class="guest-link-settings-actions">
                   <label class="guest-link-checkbox"><input name="allow_group_solve" type="checkbox" value="true"> Allow Group Solve guest entry</label>
-                  <button type="submit">Create guest link</button>
+                  <button type="submit" {% if server_demo_enabled %}disabled{% endif %}>Create guest link</button>
                 </div>
               </form>
               {% else %}<p class="muted">Publish and activate this puzzle before creating a guest link.</p>{% endif %}
@@ -461,8 +461,8 @@
             <div class="action-row">
               <a class="ghost-link" href="/puzzles/{{ puzzle.id }}">Open</a>
               {% if puzzle_share_available(puzzle) %}<a class="ghost-link" href="/puzzles/{{ puzzle.id }}/share">Public preview link</a>{% endif %}
-              {% if can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a> <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions">Version history</a>{% endif %}
-              {% if can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/rewards/puzzle/{{ puzzle.id }}">Completion reward</a>{% endif %}
+              {% if not server_demo_enabled and can_owned(current_user,'puzzles','edit',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/edit">Edit</a> <a class="ghost-link" href="/admin/puzzles/{{ puzzle.id }}/revisions">Version history</a>{% endif %}
+              {% if not server_demo_enabled and can_owned(current_user,'puzzles','metadata',puzzle.created_by_id) %}<a class="ghost-link" href="/admin/rewards/puzzle/{{ puzzle.id }}">Completion reward</a>{% endif %}
               {% if current_user.can('puzzles.export') %}<a class="ghost-link" href="/api/puzzles/{{ puzzle.id }}/export">Export</a>{% endif %}
               {% if publication_state in ['draft', 'scheduled'] and can_owned(current_user,'puzzles','publish',puzzle.created_by_id) %}
                 <form method="post" action="/admin/puzzles/{{ puzzle.id }}/publish"><button type="submit" class="ghost-button">Publish now</button></form>
