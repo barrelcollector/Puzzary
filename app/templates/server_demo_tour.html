@@ -1,50 +1,75 @@
 {% extends "base.html" %}
-{% block title %}Try Puzzary before self-hosting{% endblock %}
+{% block title %}Explore Puzzary{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="/static/server-demo-tour.css?v=1">
 <header class="puzzle-head">
   <div>
-    <h1>Try Puzzary before self-hosting</h1>
-    <p>Play a sample puzzle and explore the controls available on a self-hosted server.</p>
+    <h1>Explore Puzzary</h1>
+    <p>Choose how you’d use Puzzary. Play a sample or try a publishing and moderation workflow.</p>
   </div>
-  <a class="button-link" href="/demo">Explore Demo Server</a>
 </header>
-<section class="panel" aria-labelledby="tour-title">
-  <h2 id="tour-title">Admin tour</h2>
-  <p>These previews use fictional accounts and settings. Visitors can change their own puzzle progress.</p>
-  <details open>
-    <summary>First-run setup</summary>
-    <ol>
-      <li>Create the initial administrator with a one-time setup link.</li>
-      <li>Choose an instance name, address, language, and time zone.</li>
-      <li>Choose sign-in and registration options, then install puzzle modules.</li>
-    </ol>
-  </details>
-  <details>
-    <summary>Instance settings</summary>
-    <dl>
-      <dt>Instance name</dt><dd>Puzzary Demo</dd>
-      <dt>Sign-in</dt><dd>Local accounts on a fresh server. SSO is optional.</dd>
-      <dt>Registration and mail</dt><dd>Registration is closed on this demo. The tour never sends mail.</dd>
-    </dl>
-  </details>
-  <details>
-    <summary>Users and roles</summary>
-    <dl>
-      <dt>Library player</dt><dd>Open puzzles, play, and track progress.</dd>
-      <dt>Puzzle editor</dt><dd>Create drafts and update puzzles they own.</dd>
-      <dt>Server operator</dt><dd>Manage settings and perform maintenance on a self-hosted server.</dd>
-    </dl>
-  </details>
-  <details>
-    <summary>Puzzle modules</summary>
-    <ul>
-      <li>Maze</li><li>Sudoku</li><li>Minesweeper</li>
-    </ul>
-    <p>These installed modules generated the sample library. Module installation and updates are available on a self-hosted server.</p>
-  </details>
-</section>
-<section class="panel">
-  <h2>Host your own server</h2>
-  <p><a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md">Docker installation and first start</a></p>
-</section>
+
+<nav class="action-row demo-role-links" aria-label="Demo roles">
+  <a class="ghost-button" href="#publishers">Publishers</a>
+  <a class="ghost-button" href="#players">Players</a>
+  <a class="ghost-button" href="#guests">Guests</a>
+  <a class="ghost-button" href="#moderators">Moderators</a>
+</nav>
+
+<div class="demo-role-grid">
+  <section class="panel" id="publishers" aria-labelledby="publishers-title">
+    <h2 id="publishers-title">Publishers</h2>
+    <p>Create puzzles, keep drafts, and decide when puzzles appear in the library.</p>
+    <div class="demo-role-controls" data-publish-preview>
+      <label for="sample-puzzle-title">Sample puzzle title</label>
+      <input id="sample-puzzle-title" type="text" value="Weekend Maze" maxlength="80">
+      <label for="sample-publication">Publication choice</label>
+      <select id="sample-publication">
+        <option value="draft">Save as draft</option>
+        <option value="scheduled">Schedule for later</option>
+        <option value="published">Publish now</option>
+      </select>
+      <button type="button" class="ghost-button" disabled>Preview publication</button>
+      <p class="muted" role="status">This preview uses a sample puzzle and resets when you leave the page.</p>
+    </div>
+  </section>
+
+  <section class="panel" id="players" aria-labelledby="players-title">
+    <h2 id="players-title">Players</h2>
+    <p>Pick a Maze, Sudoku, or Minesweeper puzzle. You can leave a puzzle and come back to it during your demo session.</p>
+    <p>On a self-hosted server, a player account can keep progress across visits and join Group Solve sessions.</p>
+    <a class="button-link" href="/demo">Browse sample puzzles</a>
+  </section>
+
+  <section class="panel" id="guests" aria-labelledby="guests-title">
+    <h2 id="guests-title">Guests</h2>
+    <p>Try a puzzle without creating an account. Your moves are saved for this session, and you can reset or exit whenever you like.</p>
+    <p>On a self-hosted server, a guest link can give visitors access to a specific puzzle.</p>
+    <a class="button-link" href="/demo">Play as a guest</a>
+  </section>
+
+  <section class="panel" id="moderators" aria-labelledby="moderators-title">
+    <h2 id="moderators-title">Moderators</h2>
+    <p>Manage access to a Group Solve room. Practice with the fictional room below.</p>
+    <div class="demo-role-controls" data-moderation-preview>
+      <p><strong>Weekend Maze room</strong><br>Alex is playing. Jordan is watching.</p>
+      <label for="sample-room-action">Room action</label>
+      <select id="sample-room-action">
+        <option value="lock">Lock new joins</option>
+        <option value="spectator">Move Alex to spectator</option>
+        <option value="remove">Remove Alex from the room</option>
+      </select>
+      <button type="button" class="ghost-button" disabled>Preview moderation</button>
+      <p class="muted" role="status">Each preview starts from the same sample room.</p>
+    </div>
+  </section>
+</div>
+
+<details class="panel demo-self-host">
+  <summary>Self-hosting and server setup</summary>
+  <p>On a fresh server, the initial administrator configures the instance, sign-in, and puzzle modules. <a href="https://github.com/barrelcollector/Puzzary/blob/main/docs/docker-deployment.md">Docker installation and first start</a></p>
+</details>
+{% endblock %}
+{% block scripts %}
+<script src="/static/server-demo-tour.js?v=1" defer></script>
 {% endblock %}
