@@ -522,6 +522,10 @@
       });
     }
     block(isReadOnly(data), data.role === 'spectator' && !data.closed);
+    if (liveDemo) {
+      const restart = board.querySelector('.minesweeper-restart');
+      if (restart) restart.disabled = isReadOnly(data) || !['won', 'lost'].includes(data.state.status);
+    }
     if (data.closed) renderPresence([]);
     setText(panel.querySelector('#group-code'),data.code);
     let summary = data.closed ? 'Session closed. Shared progress is preserved.' :
@@ -673,7 +677,13 @@
     });
   }
   window.PuzzaryGroup = {
-    register(value) { adapter = value; pointer = null; observePointerSurface(); renderedState = ''; if (snapshot) show(snapshot); flushState(); },
+    register(value) {
+      // Minesweeper's action-only adapter never produces cell patches.
+      adapter = !value.scope && board.querySelector('.minesweeper-play') ? {...value, scope: () => ({})} : value;
+      pointer = null; observePointerSurface(); renderedState = '';
+      if (snapshot) show(snapshot);
+      flushState();
+    },
     action(kind,target='') { return send(kind,target); },
     color(userId) { return playerColor(userId); },
     save() {

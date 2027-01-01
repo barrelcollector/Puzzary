@@ -5,14 +5,14 @@
   <div class="group-lobby-heading">
     <div>
       <h1>Public Group Solve Lobby</h1>
-      {% if demo_room_url %}
-        <p class="muted">Start a temporary Sudoku room and share its invite with friends.</p>
+      {% if server_demo_enabled %}
+        <p class="muted">Choose a puzzle and share your room’s invite with friends.</p>
       {% else %}
         <p class="muted">Find host-listed sessions. Join a session to play, or watch as a spectator when the host allows it.</p>
       {% endif %}
     </div>
     <a href="/library" class="button-link ghost-button">Puzzle Library</a>
-    {% if demo_room_url %}{% include "server_demo_group_start.html" %}{% endif %}
+    {% if server_demo_enabled %}{% include "server_demo_group_start.html" %}{% endif %}
   </div>
   <form id="group-lobby-filters" class="group-lobby-filters" action="/groups" method="get">
     <label>Search puzzle title <input name="q" type="search" maxlength="160" value="{{ filters.q }}"></label>

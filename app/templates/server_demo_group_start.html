@@ -1,4 +1,13 @@
+{% if demo_group_puzzles %}
 <form method="post" action="/demo/groups" class="action-row">
   <input type="hidden" name="csrf" value="{{ server_demo_csrf(request) }}">
+  <label>Puzzle
+    <select name="puzzle_id" required>
+      {% for puzzle in demo_group_puzzles %}
+        <option value="{{ puzzle.id }}"{% if puzzle.puzzle_type == 'sudoku' and puzzle.difficulty == 'easy' %} selected{% endif %}>{{ puzzle.title }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <button type="submit">Start live Group Solve</button>
 </form>
+{% endif %}
