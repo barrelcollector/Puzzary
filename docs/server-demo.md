@@ -1,6 +1,6 @@
 # Public demo server
 
-The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The visitor interface offers sample puzzles, isolated temporary progress, and read-only administration previews. The live login, admin, module installation, and integration routes are unavailable. Use the ordinary installation guide for a private or production server.
+The demo runs on its own Linux host and uses a disposable PostgreSQL database and appdata directory. The visitor interface offers sample puzzles, isolated temporary progress, and publisher and moderator previews alongside player and guest workflows. The live login, admin, module installation, and integration routes are unavailable. Use the ordinary installation guide for a private or production server.
 
 ## Prepare a new deployment
 
