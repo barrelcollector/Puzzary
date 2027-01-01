@@ -9,11 +9,21 @@ from starlette.exceptions import HTTPException
 from starlette.responses import RedirectResponse
 
 from app import demo_mode, groups, server_demo
-from app.models import AppSetting, GroupMember, GroupSolve, User
+from app.models import AppSetting, GroupMember, GroupSolve, Puzzle, User
+from app.puzzles import get_puzzle_type
 
 ROOM_LIMIT = 12
 PLAYER_LIMIT = 6
 LIVE_ACTIONS = {"patch", "check", "undo", "redo"}
+MINESWEEPER_ACTIONS = {"flag", "reveal_cell", "hint"}
+
+
+def allows_action(puzzle_type, state, kind):
+    if kind in LIVE_ACTIONS:
+        return True
+    return puzzle_type == "minesweeper" and (
+        kind in MINESWEEPER_ACTIONS or (kind == "reset" and state.get("status") in {"won", "lost"})
+    )
 
 
 def identity(session, room_id):
@@ -64,11 +74,16 @@ def add_member(db, room, session):
     ))
 
 
-def open_room(request, db, csrf):
+def open_room(request, db, csrf, puzzle_id):
+    puzzles = server_demo.group_puzzles(db)
+    default = next((puzzle for puzzle in puzzles if puzzle.puzzle_type == "sudoku" and puzzle.difficulty == "easy"), None)
+    puzzle = next((item for item in puzzles if item.id == puzzle_id), None) if puzzle_id else default
+    if puzzle is None:
+        raise HTTPException(404, "This puzzle is unavailable for Group Solve on the demo.")
     session = admit(request, db, csrf)
-    # Serialize creation across browsers and key a room to its creator's session.
+    # Select the same board to resume it without replacing other active rooms.
     db.execute(select(AppSetting).where(AppSetting.key == demo_mode.SETTING).with_for_update()).scalar_one()
-    code = identity(session, "creator")[:12].upper()
+    code = identity(session, "creator" if puzzle is default else f"creator:{puzzle.id}")[:12].upper()
     room = db.scalar(select(GroupSolve).where(GroupSolve.code == code).with_for_update())
     if room and groups.utc(room.expires_at) <= groups.now():
         db.delete(room)
@@ -81,14 +96,11 @@ def open_room(request, db, csrf):
         if count >= ROOM_LIMIT:
             raise HTTPException(429, "All demo rooms are in use. Try again in a few minutes.")
         config = demo_mode.enabled_settings(db)
-        puzzles = demo_mode.selected_puzzles(db, config, demo_mode.supported_modules(db))
-        puzzle = next((item for item in puzzles if item.puzzle_type == "sudoku" and item.difficulty == "easy"), None)
-        if puzzle is None:
-            raise HTTPException(503, "The sample Sudoku is unavailable.")
         host = db.scalar(select(User).where(User.display_name == "Demo Moderator"))
+        state = groups.configure_collaboration(get_puzzle_type(puzzle.puzzle_type), {"answers": {}}, {}, puzzle.solution_payload)
         room = GroupSolve(
             id=f"demo-live-{secrets.token_hex(8)}", code=code, puzzle_id=puzzle.id,
-            revision_number=puzzle.revision_number, host_id=host.id, state={"answers": {}},
+            revision_number=puzzle.revision_number, host_id=host.id, state=state,
             participant_limit=PLAYER_LIMIT, allow_spectators=False,
             expires_at=groups.now() + timedelta(minutes=config.ttl_minutes),
         )
@@ -127,7 +139,13 @@ def invite_page(request, db, room_id):
         return board_redirect(room)
     return groups.core().templates.TemplateResponse(
         request, "server_demo_group_invite.html",
-        {"current_user": user, "room": room if available else None, "demo_csrf": demo_mode.csrf_token(request)},
+        {
+            "current_user": user,
+            "room": room if available else None,
+            "puzzle_title": db.get(Puzzle, room.puzzle_id).title if available else None,
+            "demo_group_puzzles": [] if available else server_demo.group_puzzles(db),
+            "demo_csrf": demo_mode.csrf_token(request),
+        },
         status_code=200 if available else 410,
         headers=demo_mode.HEADERS,
     )

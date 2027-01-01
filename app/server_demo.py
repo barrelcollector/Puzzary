@@ -123,12 +123,22 @@ def sign_in(request, db, role, csrf):
     return RedirectResponse(target, status_code=303, headers=demo_mode.HEADERS)
 
 
-def login_context(request, user):
+def group_puzzles(db):
+    from app import demo_mode
+
+    if not ENABLED:
+        return []
+    modules = {slug: module for slug, module in demo_mode.supported_modules(db).items() if module.collaboration}
+    return demo_mode.selected_puzzles(db, demo_mode.settings(db), modules)
+
+
+def login_context(request, user, db):
     from app import demo_mode
 
     return {
         "current_user": user, "hide_app_chrome": True, "roles": ROLE_SPECS,
         "demo_csrf": demo_mode.csrf_token(request),
+        "demo_group_puzzles": group_puzzles(db),
     }
 
 

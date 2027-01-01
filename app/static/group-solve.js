@@ -522,6 +522,10 @@
       });
     }
     block(isReadOnly(data), data.role === 'spectator' && !data.closed);
+    if (liveDemo) {
+      const restart = board.querySelector('.minesweeper-restart');
+      if (restart) restart.disabled = isReadOnly(data) || !['won', 'lost'].includes(data.state.status);
+    }
     if (data.closed) renderPresence([]);
     setText(panel.querySelector('#group-code'),data.code);
     let summary = data.closed ? 'Session closed. Shared progress is preserved.' :

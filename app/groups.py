@@ -884,11 +884,12 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         owner = group_history.action_actor(duplicate)
         if owner != user.id: raise HTTPException(409, 'Action ID already used')
         return snapshot(db, group, user)
+    puzzle = db.get(Puzzle, group.puzzle_id)
     if server_demo.is_live_room(group_id):
         from app import demo_mode
-        from app.server_demo_groups import LIVE_ACTIONS
+        from app.server_demo_groups import allows_action
 
-        if payload.kind not in LIVE_ACTIONS or request.headers.get("sec-fetch-site") == "cross-site":
+        if not allows_action(puzzle.puzzle_type, group.state, payload.kind) or request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "This action is unavailable in the demo room.")
         session = demo_mode.live_session(db, request)
         if not session:
@@ -901,7 +902,6 @@ def group_action(group_id: str, payload: Action, request: Request, db: Session =
         raise HTTPException(409, 'Group changed; retry after synchronizing')
     conflicts = [k for k in payload.changes if group.cell_versions.get(k, 0) > payload.revision]
     if conflicts: raise HTTPException(409, {'message': 'Another player changed these cells; your edit was not applied', 'keys': conflicts})
-    puzzle = db.get(Puzzle, group.puzzle_id)
     plugin = get_puzzle_type(puzzle.puzzle_type)
     if not plugin or not plugin.collaboration: raise HTTPException(400, 'Plugin no longer supports Group Solve')
     if sum(len(k) + len(v) for k, v in payload.changes.items()) > 65536:

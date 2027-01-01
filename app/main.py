@@ -326,10 +326,11 @@ if server_demo.ENABLED:
         return server_demo.sign_in(request, db, role, csrf)
 
     @app.post("/demo/groups", include_in_schema=False)
-    def server_demo_create_group(request: Request, csrf: str = Form(""), db: Session = Depends(get_db)):
+    def server_demo_create_group(request: Request, csrf: str = Form(""), puzzle_id: str = Form(""),
+                                 db: Session = Depends(get_db)):
         from app.server_demo_groups import open_room
 
-        return open_room(request, db, csrf)
+        return open_room(request, db, csrf, puzzle_id)
 
     @app.post("/groups/{group_id}", include_in_schema=False)
     def server_demo_join_group(group_id: str, request: Request, csrf: str = Form(""), db: Session = Depends(get_db)):
@@ -5768,7 +5769,7 @@ def oidc_callback(
 def login_page(request: Request, db: Session = Depends(get_db)):
     if server_demo.ENABLED:
         return templates.TemplateResponse(
-            request, "server_demo_login.html", server_demo.login_context(request, current_user(request, db)),
+            request, "server_demo_login.html", server_demo.login_context(request, current_user(request, db), db),
             headers=demo_mode.HEADERS,
         )
     return_to = safe_return_to(request.query_params.get("return_to", ""))
@@ -6610,6 +6611,7 @@ def library(request: Request, db: Session = Depends(get_db)):
         {
             "request": request,
             "puzzles": library_data["puzzles"],
+            "demo_group_puzzles": server_demo.group_puzzles(db),
             "current_user": user,
             "progress_by_puzzle": library_data["progress_by_puzzle"],
             "previews_by_puzzle": library_data["previews_by_puzzle"],
@@ -10622,7 +10624,7 @@ def group_lobby_page(request: Request, q: str = '', puzzle_type: str = '', avail
     response = templates.TemplateResponse(request, 'group_lobby.html', {
         'request': request,
         'current_user': current_user(request, db),
-        'demo_room_url': f'/groups/{server_demo.ROOM_ID}' if server_demo.ENABLED else '',
+        'demo_group_puzzles': server_demo.group_puzzles(db),
         'groups': lobby['groups'],
         'filters': lobby['filters'],
         'puzzle_types': [{'slug': item.slug, 'label': item.label} for item in list_puzzle_types() if item.collaboration],
